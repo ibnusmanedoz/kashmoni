@@ -436,7 +436,7 @@ async function helper(ctx, action, body = {}) {
 export async function uploadToWorkspace(settings, http, name, base64) {
   const r = await helper({ settings, http }, "upload", { name, base64 });
   if (!r.ok) throw new Error(r.error || "upload failed");
-  return r.path;
+  return r;   // { path, bytes, preview? } - preview is set when the helper can render the file
 }
 
 // Make a smaller JPEG copy of an image (for sending back to the model cheaply).

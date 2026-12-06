@@ -560,6 +560,9 @@ table.usage { width: 100%; margin-bottom: 12px; font-size: 12.5px; border: 1px s
 .pm-toggle input:checked + .switch { background: var(--accent); }
 .pm-toggle input:checked + .switch::after { transform: translateX(14px); }
 .pm-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+
+.uprevs { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.uprevs .doc-card { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--surface); }
 /* =====================================================================
    Phone-only adjustments, added after pc/extension/sidepanel.css.
    build-web.sh joins the two into web/app.css - edit THIS file (not

@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.4"
+VERSION = "1.4.6"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
@@ -216,11 +216,19 @@ def doc_kind(p: Path) -> str:
     e = p.suffix.lower()
     if e == ".pdf":
         return "pdf"
-    if e in (".docx", ".doc", ".odt", ".rtf"):
+    if e in (".docx", ".docm", ".odt"):
         return "docx"
-    if e in (".xlsx", ".xlsm", ".xls", ".ods"):
+    if e == ".rtf":
+        return "rtf"
+    if e in (".doc", ".xls", ".ppt"):
+        return "legacy"
+    if e == ".ods":
+        return "ods"
+    if e == ".odp":
+        return "odp"
+    if e in (".xlsx", ".xlsm"):
         return "xlsx"
-    if e in (".pptx", ".ppt", ".odp"):
+    if e in (".pptx", ".pptm"):
         return "pptx"
     if e in (".csv", ".tsv"):
         return "csv"
@@ -246,6 +254,8 @@ KIND_LABEL = {
     "pdf": "PDF document", "docx": "Word document", "xlsx": "Spreadsheet", "pptx": "Presentation",
     "csv": "Table (CSV)", "md": "Markdown", "html": "Web page", "image": "Image", "zip": "Zip archive",
     "json": "JSON", "text": "Text file", "other": "File",
+    "rtf": "Rich text (RTF)", "legacy": "Old Office file (.doc/.xls/.ppt)",
+    "ods": "OpenDocument spreadsheet", "odp": "OpenDocument presentation",
 }
 
 
@@ -456,6 +466,65 @@ def _read_text(p: Path, limit=2000000):
     return txt
 
 
+def _rtf_text(raw: str) -> str:
+    """Crude but effective RTF -> plain text."""
+    t = re.sub(r"\\'([0-9a-fA-F]{2})", lambda m: bytes([int(m.group(1), 16)]).decode("cp1252", "replace"), raw)
+    t = re.sub(r"\\u(-?\d+)\s?\??", lambda m: chr(int(m.group(1)) % 65536), t)
+    t = re.sub(r"\{\\\*.*?\}", "", t, flags=re.S)
+    for grp in ("fonttbl", "colortbl", "stylesheet", "listtable", "rsidtbl", "generator"):
+        t = re.sub(r"\{\\" + grp + r"\b.*?\}", "", t, flags=re.S)
+    t = t.replace("\\par", "\n").replace("\\line", "\n").replace("\\tab", "\t")
+    t = re.sub(r"\\[a-zA-Z]+-?\d*\s?", "", t)
+    t = t.replace("{", "").replace("}", "")
+    t = re.sub(r"[ \t]+\n", "\n", t)
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
+def _paragraphs(text, limit=1200):
+    return [x.strip() for x in re.split(r"\n\s*\n|\n", text) if x.strip()][:limit]
+
+
+def _strings_from_binary(p: Path, limit=200000):
+    """Text recovered from an old-style binary Office file."""
+    raw = p.open("rb").read(4 * 1024 * 1024)
+    chunks = re.findall(rb"[\x20-\x7e\t\r\n]{4,}", raw)
+    return "\n".join(c.decode("latin-1").strip() for c in chunks)[:limit]
+
+
+def _odf_content(p: Path) -> str:
+    with zipfile.ZipFile(p) as z:
+        return z.read("content.xml").decode("utf-8", "replace")
+
+
+def _ods_html(p: Path):
+    xml = _odf_content(p)
+    rows, lines = [], []
+    for r in re.findall(r"<table:table-row\b.*?</table:table-row>|<table:table-row\b[^>]*/>", xml, flags=re.S)[:600]:
+        cells = []
+        for c in re.findall(r"<table:table-cell\b.*?</table:table-cell>|<table:table-cell\b[^>]*/>", c_src := r, flags=re.S):
+            txt = re.sub(r"<[^>]+>", "", " ".join(re.findall(r"<text:p\b[^>]*>(.*?)</text:p>", c, flags=re.S)))
+            cells.append(_unesc(txt).strip())
+        if any(cells):
+            rows.append("<tr>" + "".join(f"<td>{_esc(x)}</td>" for x in cells) + "</tr>")
+            lines.append("\t".join(cells))
+    if not rows:
+        return "", ""
+    return "<div class=\'wrap\'><table>" + "".join(rows) + "</table></div>", "\n".join(lines)
+
+
+def _odp_html(p: Path):
+    xml = _odf_content(p)
+    parts, lines = [], []
+    for i, sl in enumerate(re.findall(r"<draw:page\b.*?</draw:page>", xml, flags=re.S)[:200], 1):
+        texts = [_unesc(re.sub(r"<[^>]+>", "", x)).strip()
+                 for x in re.findall(r"<text:p\b[^>]*>(.*?)</text:p>", sl, flags=re.S)]
+        texts = [x for x in texts if x]
+        parts.append(f"<section class='slide'><h3>Slide {i}</h3>" +
+                     "".join(f"<p>{_esc(x)}</p>" for x in texts) + "</section>")
+        lines.append(f"Slide {i}\n" + "\n".join(texts))
+    return "".join(parts), "\n\n".join(lines)
+
+
 def build_preview(p: Path, force=False) -> dict:
     """Render `p` into PREVIEW_DIR/<slug>/index.html. Returns info about it."""
     kind = doc_kind(p)
@@ -537,6 +606,26 @@ def build_preview(p: Path, force=False) -> dict:
             body, text = _pptx_html(p)
         except Exception as e:
             note = f"Could not read this presentation ({_esc(e)})."
+    elif kind == "rtf":
+        text = _rtf_text(_read_text(p))
+        body = "".join(f"<p>{_esc(x)}</p>" for x in _paragraphs(text))
+        if not body:
+            note = "This RTF file has no readable text in it."
+    elif kind == "ods":
+        try:
+            body, text = _ods_html(p)
+        except Exception as e:
+            note = f"Could not read this OpenDocument spreadsheet ({_esc(e)})."
+    elif kind == "odp":
+        try:
+            body, text = _odp_html(p)
+        except Exception as e:
+            note = f"Could not read this OpenDocument presentation ({_esc(e)})."
+    elif kind == "legacy":
+        text = _strings_from_binary(p)
+        body = "<pre><code>" + _esc(text) + "</code></pre>" if text.strip() else ""
+        note = ("This is an old-style binary Office file (.doc/.xls/.ppt). The text below was recovered "
+                "from inside it - for the original layout use Download and open it in Word/Excel.")
     elif kind == "csv":
         try:
             body, text = _csv_html(p)
@@ -896,7 +985,17 @@ def act_upload(d):
         target = up / f"{stem}-{n}{ext}"
         n += 1
     target.write_bytes(data)
-    return {"ok": True, "path": rel_to_ws(target), "bytes": len(data)}
+    out = {"ok": True, "path": rel_to_ws(target), "bytes": len(data)}
+    try:
+        k = doc_kind(target)
+        if k != "other":
+            info = build_preview(target)
+            out["preview"] = {"url": "/preview/" + preview_key() + "/" + info["slug"] + "/index.html",
+                              "kind": k, "label": KIND_LABEL.get(k, "File"), "title": target.name,
+                              "pages": info.get("pages", 0), "size": len(data)}
+    except Exception:
+        pass
+    return out
 
 
 # ------------------------------------------------------------------ self-update

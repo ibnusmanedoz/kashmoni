@@ -593,7 +593,7 @@
   async function uploadToWorkspace(settings2, http, name, base64) {
     const r = await helper({ settings: settings2, http }, "upload", { name, base64 });
     if (!r.ok) throw new Error(r.error || "upload failed");
-    return r.path;
+    return r;
   }
   async function shrinkDataUrl(url, max = 768) {
     try {
@@ -2175,6 +2175,17 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     <summary>${live ? '<span class="spin"></span>' : '<span class="tick">✓</span>'}<span class="wl">${escapeHtml(label)}</span><span class="wc">${live ? `${done}/${steps.length || 1}` : "details"}</span></summary>
     <div class="wbody">${notes}${rows}${imgs ? `<div class="wimgs">${imgs}</div>` : ""}</div></details>`;
   }
+  var DOC_ICON = { pdf: "📕", docx: "📘", xlsx: "📗", pptx: "📙", csv: "📊", md: "📝", image: "🖼", zip: "🗜", json: "🧾", text: "📄", html: "🌐", rtf: "📄", legacy: "📎", ods: "📗", odp: "📙", other: "📄" };
+  var DOC_LABEL = { pdf: "PDF", docx: "Word", xlsx: "Spreadsheet", pptx: "Slides", csv: "CSV", md: "Markdown", image: "Image", zip: "Zip", json: "JSON", text: "Text", html: "Web page", rtf: "Rich text", legacy: "Old Office file", ods: "Spreadsheet (ODS)", odp: "Slides (ODP)", other: "File" };
+  function docCardHtml({ url, id, fileKind: fileKind2, title, pages, size, path }) {
+    const info = [
+      DOC_LABEL[fileKind2] || "Document",
+      pages ? `${pages} page${pages > 1 ? "s" : ""}` : "",
+      size ? size < 1024 ? `${size} B` : `${Math.round(size / 1024)} KB` : ""
+    ].filter(Boolean).join(" · ");
+    const btn = url ? `data-preview-url="${escapeHtml(url)}"` : `data-preview="${id}"`;
+    return `<div class="art-card doc-card"><div class="doc-head"><span class="doc-ic">${DOC_ICON[fileKind2] || "📄"}</span><div class="doc-meta"><b>${escapeHtml(title || "document")}</b><span>${escapeHtml(info)}</span></div></div><div class="art-bar"><span title="${escapeHtml(path || "")}">${escapeHtml(path || "")}</span><button ${btn}>👁 Open preview</button></div></div>`;
+  }
   function artifactCard(a) {
     if (a.kind === "image") {
       return `<div class="art-card"><img class="art-img" src="${a.url}" alt="" data-full="${a.id}"><div class="art-bar"><span title="${escapeHtml(a.prompt)}">${escapeHtml(cut(a.prompt, 60))}</span><button data-dlimg="${a.id}" title="Download">⬇ Save</button></div></div>`;
@@ -2182,12 +2193,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (a.kind === "3d") {
       return `<div class="art-card"><img class="art-img" src="${a.snapshot || ""}" alt="" data-open3d="${a.id}"><div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
     }
-    if (a.kind === "doc") {
-      const ic = { pdf: "📕", docx: "📘", xlsx: "📗", pptx: "📙", csv: "📊", md: "📝", image: "🖼", zip: "🗜", json: "🧾", text: "📄", html: "🌐" }[a.fileKind] || "📄";
-      const lbl = { pdf: "PDF", docx: "Word", xlsx: "Spreadsheet", pptx: "Slides", csv: "CSV", md: "Markdown", image: "Image", zip: "Zip", json: "JSON", text: "Text", html: "Web page", other: "File" }[a.fileKind] || "Document";
-      const info = [lbl, a.pages ? `${a.pages} page${a.pages > 1 ? "s" : ""}` : "", a.size ? a.size < 1024 ? `${a.size} B` : `${Math.round(a.size / 1024)} KB` : ""].filter(Boolean).join(" · ");
-      return `<div class="art-card doc-card"><div class="doc-head"><span class="doc-ic">${ic}</span><div class="doc-meta"><b>${escapeHtml(a.title || "document")}</b><span>${escapeHtml(info)}</span></div></div><div class="art-bar"><span title="${escapeHtml(a.path || "")}">${escapeHtml(a.path || "")}</span><button data-preview="${a.id}">👁 Open preview</button></div></div>`;
-    }
+    if (a.kind === "doc") return docCardHtml({ id: a.id, fileKind: a.fileKind, title: a.title, pages: a.pages, size: a.size, path: a.path });
     return "";
   }
   async function openDocument(a) {
@@ -2211,7 +2217,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     const text = m.display ?? m.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
     const imgs = m.content.filter((p) => p.type === "image_url").map((p) => `<img src="${p.image_url.url}" alt="">`).join("");
     const files = (m.attachments || []).filter((a) => a.kind !== "image").map((a) => `<span class="ufile">${escapeHtml(a.name)}</span>`).join("");
-    return `<div class="msg user">${escapeHtml(text)}${imgs ? `<div class="uimgs">${imgs}</div>` : ""}${files ? `<div class="ufiles">${files}</div>` : ""}${acts}</div>`;
+    const prevs = (m.previews || []).map((p) => docCardHtml({ url: p.url, fileKind: p.kind, title: p.title, pages: p.pages, size: p.size, path: p.path })).join("");
+    return `<div class="msg user">${escapeHtml(text)}${imgs ? `<div class="uimgs">${imgs}</div>` : ""}${files ? `<div class="ufiles">${files}</div>` : ""}${prevs ? `<div class="uprevs">${prevs}</div>` : ""}${acts}</div>`;
   }
   function messageText(m) {
     if (!m) return "";
@@ -3438,27 +3445,37 @@ ${tools}`;
   }
   async function buildUserMessage(text, files) {
     const parts = [{ type: "text", text: text || "(Please look at the attached file" + (files.length > 1 ? "s" : "") + ".)" }];
+    const previews = [];
     for (const f of files) {
       if (f.error) {
         parts.push({ type: "text", text: `[Attachment "${f.name}" could not be read: ${f.error}]` });
         continue;
       }
-      if (f.kind === "image") parts.push({ type: "image_url", image_url: { url: f.dataUrl } });
-      else if (f.kind === "pdf") parts.push({ type: "file", file: { filename: f.name, file_data: f.dataUrl } });
-      else if (f.kind === "text") parts.push({ type: "text", text: `Attached file: ${f.name}
+      if (f.kind === "image") {
+        parts.push({ type: "image_url", image_url: { url: f.dataUrl } });
+        continue;
+      }
+      if (f.kind === "text") {
+        parts.push({ type: "text", text: `Attached file: ${f.name}
 \`\`\`
 ${f.text}
 \`\`\`` });
-      else if (helperOk) {
-        try {
-          const path = await uploadToWorkspace(settings, PLATFORM.http, f.name, f.dataUrl.split(",")[1] || "");
-          parts.push({ type: "text", text: `[The user attached "${f.name}" (${sizeText(f.size)}). It is saved in the workspace at ${path} - use workspace tools to open it, e.g. unzip or a Python script.]` });
-        } catch (e) {
-          parts.push({ type: "text", text: `[Attachment "${f.name}" could not be saved to the workspace: ${e.message}]` });
-        }
-      } else parts.push({ type: "text", text: `[The user attached "${f.name}" (${sizeText(f.size)}), but this file type can only be opened through the workspace helper, which is off. Tell the user to start it.]` });
+        continue;
+      }
+      if (f.kind === "pdf") parts.push({ type: "file", file: { filename: f.name, file_data: f.dataUrl } });
+      if (!helperOk) {
+        parts.push({ type: "text", text: `[The user attached "${f.name}" (${sizeText(f.size)}). It can only be opened through the workspace helper, which is off - tell the user to start it.]` });
+        continue;
+      }
+      try {
+        const up = await uploadToWorkspace(settings, PLATFORM.http, f.name, f.dataUrl.split(",")[1] || "");
+        parts.push({ type: "text", text: `[The user attached "${f.name}" (${sizeText(f.size)}). It is saved in the workspace at ${up.path} - call preview_document with that path to read the contents and produce the preview card for the reader.]` });
+        if (up.preview) previews.push({ ...up.preview, path: up.path });
+      } catch (e) {
+        parts.push({ type: "text", text: `[Attachment "${f.name}" could not be saved to the workspace: ${e.message}]` });
+      }
     }
-    return { role: "user", content: parts, display: text, attachments: files.map((f) => ({ name: f.name, kind: f.kind })) };
+    return { role: "user", content: parts, display: text, attachments: files.map((f) => ({ name: f.name, kind: f.kind })), previews };
   }
   function findArtifact(id) {
     for (const c of Object.values(chats)) for (const m of c.messages) if (m.role === "artifact" && m.id === id) return m;
@@ -4084,6 +4101,11 @@ Fix the code and call create_3d_model again.`;
       if (pv) {
         const a = findArtifact(pv.dataset.preview);
         if (a) openDocument(a);
+        return;
+      }
+      const pvu = e.target.closest("[data-preview-url]");
+      if (pvu) {
+        openDocument({ kind: "doc", url: pvu.dataset.previewUrl, title: pvu.dataset.previewTitle });
         return;
       }
       if (e.target.closest("[data-resume]")) {
