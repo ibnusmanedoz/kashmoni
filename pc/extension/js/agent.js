@@ -8,7 +8,7 @@ const OPENROUTER = "https://openrouter.ai/api/v1/chat/completions";
 export function systemPrompt(settings, helperOk, platform) {
   const now = new Date();
   return `You are Kash Moni AI, a capable personal AI agent. ${platform.intro}
-Today is ${now.toDateString()}, local time ${now.toLocaleTimeString()}.
+Today is ${now.toDateString()}. (Only the date is given here so this prompt stays identical all day - that keeps the provider's prompt cache working and costs low. If the exact time matters, run JavaScript in a page or a shell command to read the clock.)
 
 ## What you can do
 - Chat and answer questions directly.
@@ -85,7 +85,10 @@ function prepareMessages(messages, summary) {
   const shots = [];
   messages.forEach((m, i) => { if (m.auto && Array.isArray(m.content) && m.content.some((p) => p.type === "image_url")) shots.push(i); });
   const keepShots = new Set(shots.slice(-2));
-  const recentCut = messages.length - 14;
+  // Old tool outputs are shortened in blocks of 20 messages, not one at a time.
+  // Earlier messages then stay byte-identical for many steps in a row, so the
+  // provider's prompt cache keeps hitting (cached input is ~50x cheaper).
+  const recentCut = Math.floor(Math.max(0, messages.length - 14) / 20) * 20;
   return messages.map((m, i) => {
     const o = { role: m.role, content: m.content ?? "" };
     if (m.tool_calls) o.tool_calls = m.tool_calls;

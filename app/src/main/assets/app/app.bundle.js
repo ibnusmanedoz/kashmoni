@@ -1004,7 +1004,7 @@ ${clip(text, 12e3)}`;
   function systemPrompt(settings2, helperOk2, platform) {
     const now = /* @__PURE__ */ new Date();
     return `You are Kash Moni AI, a capable personal AI agent. ${platform.intro}
-Today is ${now.toDateString()}, local time ${now.toLocaleTimeString()}.
+Today is ${now.toDateString()}. (Only the date is given here so this prompt stays identical all day - that keeps the provider's prompt cache working and costs low. If the exact time matters, run JavaScript in a page or a shell command to read the clock.)
 
 ## What you can do
 - Chat and answer questions directly.
@@ -1079,7 +1079,7 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
       if (m.auto && Array.isArray(m.content) && m.content.some((p) => p.type === "image_url")) shots.push(i);
     });
     const keepShots = new Set(shots.slice(-2));
-    const recentCut = messages.length - 14;
+    const recentCut = Math.floor(Math.max(0, messages.length - 14) / 20) * 20;
     return messages.map((m, i) => {
       const o = { role: m.role, content: m.content ?? "" };
       if (m.tool_calls) o.tool_calls = m.tool_calls;
