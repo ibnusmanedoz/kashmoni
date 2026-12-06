@@ -34,3 +34,5 @@ textarea#input { font-size: 16px; padding: 13px 16px 4px; }
 .drawer .h-item button { opacity: .6; }
 .pop-item { padding: 9px 6px 9px 8px; }
 .popover { top: calc(58px + env(safe-area-inset-top)); }
+.pm-item { padding: 12px 10px; font-size: 15px; }
+.popover.plus-menu { left: 4px; }

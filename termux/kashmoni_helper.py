@@ -36,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
@@ -574,12 +574,53 @@ def act_tts(d):
             "audio": base64.b64encode(raw).decode("ascii")}
 
 
+# ------------------------------------------------------------------ voice typing (free, offline)
+_WHISPER = {}
+_WHISPER_LOCK = threading.Lock()
+
+
+def act_stt(d):
+    """Speech to text with faster-whisper (runs on this computer, free, works offline)."""
+    import base64
+    import tempfile
+    audio = base64.b64decode(d.get("audio") or "")
+    if len(audio) < 500:
+        return {"ok": False, "error": "no audio received"}
+    size = str(d.get("model") or "base")
+    if size not in ("tiny", "base", "small", "tiny.en", "base.en", "small.en"):
+        size = "base"
+    try:
+        from faster_whisper import WhisperModel
+    except Exception:
+        return {"ok": False, "error": "Free voice typing needs faster-whisper. On this computer run:  pip install faster-whisper"}
+    mime = str(d.get("mime") or "audio/webm")
+    suffix = ".ogg" if "ogg" in mime else ".wav" if "wav" in mime else ".mp4" if "mp4" in mime else ".webm"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
+        f.write(audio)
+        path = f.name
+    try:
+        with _WHISPER_LOCK:
+            if size not in _WHISPER:   # first use downloads the model (base is about 150 MB)
+                _WHISPER[size] = WhisperModel(size, device="cpu", compute_type="int8")
+            model = _WHISPER[size]
+            segments, info = model.transcribe(path, beam_size=1, vad_filter=True, language=d.get("language") or None)
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+        return {"ok": True, "text": text, "language": getattr(info, "language", "")}
+    except Exception as e:
+        return {"ok": False, "error": f"voice typing failed: {e}"}
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 ACTIONS = {
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
     "stop": act_stop, "procs": act_procs, "zip": act_zip, "upload": act_upload,
     "tts": act_tts, "voices": act_voices,
-    "update_check": act_update_check, "update_apply": act_update_apply, "update_rollback": act_update_rollback,
+    "stt": act_stt, "update_check": act_update_check, "update_apply": act_update_apply, "update_rollback": act_update_rollback,
 }
 
 

@@ -28,6 +28,7 @@ const ICON = {
  "cube": "<svg class=\"i\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9z\"/><path d=\"m4 7.5 8 4.5 8-4.5M12 12v9\"/></svg>",
  "clip": "<svg class=\"i\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7\"/></svg>"
 };
+ICON.plus = '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 ICON.play = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor"/></svg>';
 function applyTheme() {
   const t = settings.theme || "auto";
@@ -48,6 +49,7 @@ const DEFAULTS = {
   memories: [],
   memoryOn: true,
   imageModel: "google/gemini-3.1-flash-image",
+  whisperModel: "base",
   fallbackModel: "deepseek/deepseek-v4-pro",
   compactAt: 60000,
   dailyBudget: 0,
@@ -313,6 +315,60 @@ function render() {
   updateChips();
 }
 
+function updatePills() {
+  const p = (settings.projects || []).find((x) => x.id === settings.activeProject);
+  $("pill-project").classList.toggle("hidden", !p);
+  if (p) $("pill-project").querySelector("span").textContent = p.name;
+  $("pill-strong").classList.toggle("hidden", !$("strong").checked);
+  $("pm-speak").checked = !!settings.speakReplies;
+}
+function togglePlusMenu(force) {
+  const m = $("plus-menu");
+  const open = force ?? m.classList.contains("hidden");
+  m.classList.toggle("hidden", !open);
+  $("btn-plus").classList.toggle("open", open);
+  if (open) updatePills();
+}
+async function captureScreenshot() {
+  if (PLATFORM.screenshot) return PLATFORM.screenshot();
+  const own = chrome.runtime.getURL("");
+  const isPage = (x) => x && !(x.url || "").startsWith(own) && /^https?:|^file:/.test(x.url || "");
+  let [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (isPage(t)) return chrome.tabs.captureVisibleTab(t.windowId, { format: "jpeg", quality: 82 });
+  // Kash Moni is open as a full tab: briefly show the last page you used, capture it, come back.
+  const back = t;
+  const page = (await chrome.tabs.query({})).filter(isPage).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+  if (!page) throw new Error("Open a web page first");
+  await chrome.tabs.update(page.id, { active: true });
+  await new Promise((r) => setTimeout(r, 350));
+  try { return await chrome.tabs.captureVisibleTab(page.windowId, { format: "jpeg", quality: 82 }); }
+  finally { if (back) chrome.tabs.update(back.id, { active: true }).catch(() => {}); }
+}
+async function attachScreenshot() {
+  try {
+    setStatus("Taking a screenshot…");
+    const url = await captureScreenshot();
+    pendingFiles.push({ name: "screenshot.jpg", size: Math.round(url.length * 0.75), kind: "image", dataUrl: url });
+    renderAttachments(); setStatus("Screenshot attached"); $("input").focus();
+  } catch (e) { setStatus("Screenshot failed: " + (e.message || e)); }
+}
+function wirePlusMenu() {
+  $("btn-plus").onclick = (e) => { e.stopPropagation(); togglePlusMenu(); };
+  $("plus-menu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (e.target.closest(".pm-toggle")) return;               // switches stay open
+    if (e.target.closest(".pm-item")) togglePlusMenu(false);  // actions close the menu
+  });
+  $("pm-shot").onclick = attachScreenshot;
+  $("pm-project").onclick = openProjects;
+  $("pm-model").onclick = openSettings;
+  $("pm-speak").onchange = async () => { settings.speakReplies = $("pm-speak").checked; if (!settings.speakReplies) stopSpeaking(); updateSpeakChip(); await saveStore(); };
+  $("pill-strong").onclick = () => { $("strong").checked = false; updateChips(); };
+  $("pill-project").onclick = openProjects;
+  document.addEventListener("click", (e) => { if (!e.target.closest("#plus-menu") && !e.target.closest("#btn-plus")) togglePlusMenu(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") togglePlusMenu(false); });
+}
+
 function updateChips() {
   const c = chats[current];
   const m = $("strong").checked && settings.strongModel ? settings.strongModel : settings.model;
@@ -321,6 +377,7 @@ function updateChips() {
   const cost = c ? c.cost || 0 : 0;
   $("chip-cost").textContent = cost ? `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}` : "";
   $("chip-cost").title = c ? `This chat: ${c.tokens || 0} tokens, $${cost.toFixed(5)}` : "";
+  updatePills();
 }
 
 function setStatus(t) { $("status-line").textContent = t; }
@@ -449,15 +506,78 @@ function renderUsage() {
 
 // ------------------------------------------------------------------ voice
 let recog = null;
+let voiceOn = false;
 async function startVoice() {
   const btn = $("btn-mic");
-  if (PLATFORM.voiceInput) {
+  // Phone: Android's own speech recognition, inside the app (words appear live, no popup)
+  if (PLATFORM.voiceLive) {
+    if (voiceOn) { PLATFORM.voiceLive.stop(); return; }
+    voiceOn = true; btn.classList.add("on"); setStatus("Listening… tap the mic to stop");
+    const base = $("input").value.trim();
+    PLATFORM.voiceLive.start((e) => {
+      if (e.type === "partial" || e.type === "final") { $("input").value = (base + " " + (e.text || "")).trim(); autosize(); }
+      if (e.type === "final" || e.type === "error") {
+        voiceOn = false; btn.classList.remove("on");
+        if (e.type === "error" && /unavailable/i.test(e.text || "") && PLATFORM.voiceInput) { legacyVoice(btn); return; }
+        setStatus(e.type === "error" ? "Voice: " + e.text : "Ready");
+        if (e.type === "final") $("input").focus();
+      }
+    });
+    return;
+  }
+  // PC: free offline Whisper through the workspace helper (Brave has no built-in speech recognition)
+  if (helperOk && settings.whisperModel !== "off") { recordWhisper(btn); return; }
+  if (PLATFORM.voiceInput) { legacyVoice(btn); return; }
+  browserVoice(btn);
+}
+async function legacyVoice(btn) {
+  {
     btn.classList.add("on");
     try { const t = await PLATFORM.voiceInput(); if (t) { $("input").value = ($("input").value + " " + t).trim(); autosize(); } }
     catch (e) { setStatus("Voice: " + e.message); }
     btn.classList.remove("on");
     return;
   }
+}
+let rec = null;
+function blobToB64(blob) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(blob); });
+}
+async function recordWhisper(btn) {
+  if (rec) { rec.stop(); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) {
+    setStatus("Allow the microphone in the tab that just opened, then try again");
+    if (typeof chrome !== "undefined" && chrome.tabs) chrome.tabs.create({ url: chrome.runtime.getURL("sidepanel.html?mic=1") });
+    return;
+  }
+  const chunks = [];
+  const type = window.MediaRecorder && MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+  rec = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
+  const limit = setTimeout(() => rec && rec.state === "recording" && rec.stop(), 120000);
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    clearTimeout(limit);
+    stream.getTracks().forEach((t) => t.stop());
+    btn.classList.remove("on");
+    const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+    rec = null;
+    if (blob.size < 1500) { setStatus("Didn't catch that - try again"); return; }
+    setStatus("Turning your voice into text…");
+    try {
+      const r = await helperCall("stt", { audio: await blobToB64(blob), mime: blob.type, model: settings.whisperModel || "base" });
+      if (!r.ok) throw new Error(r.error || "voice typing failed");
+      const base = $("input").value.trim();
+      $("input").value = (base + " " + (r.text || "")).trim(); autosize(); $("input").focus();
+      setStatus(r.text ? "Ready" : "Didn't catch that - try again");
+    } catch (e) { setStatus("Voice: " + e.message); }
+  };
+  rec.start();
+  btn.classList.add("on");
+  setStatus("Listening… tap the mic to stop");
+}
+function browserVoice(btn) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { setStatus("Voice input is not supported here"); return; }
   if (recog) { recog.stop(); return; }
@@ -913,7 +1033,7 @@ function wireVoiceMenu() {
 
 // ------------------------------------------------------------------ settings
 const NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn"];
-const FIELDS = ["theme", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
+const FIELDS = ["theme", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
 function openSettings() {
   FIELDS.forEach((f) => { $("s-" + f).value = settings[f] ?? ""; });
   renderConnections();
@@ -1234,6 +1354,7 @@ function updateSpeakChip() {
   chip.classList.toggle("on", !!settings.speakReplies);
   chip.innerHTML = settings.speakReplies ? ICON.speaker : ICON.mute;
   chip.title = "Read replies aloud — reader: " + readerName();
+  if ($("pm-speak")) $("pm-speak").checked = !!settings.speakReplies;
 }
 
 function renderMemories() {
@@ -1336,6 +1457,7 @@ function autosize() {
 }
 
 function wire() {
+  wirePlusMenu();
   wireConnections();
   wireProjects();
   wireBackup();

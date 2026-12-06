@@ -3,8 +3,15 @@ const pending = new Map();
 let seq = 0;
 
 const streams = new Map();
+let voiceHandler = null;
 
 window.KMNative = {
+  voice(json) {
+    let e = {};
+    try { e = JSON.parse(json); } catch { return; }
+    if (voiceHandler) voiceHandler(e);
+    if (e.type === "final" || e.type === "error") voiceHandler = null;
+  },
   chunk(id, text) {
     const fn = streams.get(id);
     if (fn) for (const line of String(text).split("\n")) fn(line);
@@ -98,6 +105,8 @@ export const native = {
     if (r.error) throw new Error(r.error);
     return r.text || "";
   },
+  voiceStart(onEvent) { voiceHandler = onEvent; try { bridge().voiceStart(); } catch (e) { onEvent({ type: "error", text: "unavailable" }); } },
+  voiceStop() { try { bridge().voiceStop(); } catch { /* ignore */ } },
   speak(text) { try { bridge().speak(String(text)); } catch { /* ignore */ } },
   stopSpeaking() { try { bridge().stopSpeaking(); } catch { /* ignore */ } },
   loadState() {

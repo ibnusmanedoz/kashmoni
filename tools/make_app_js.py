@@ -29,6 +29,9 @@ const PLATFORM = {
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
   stopSpeaking: () => native.stopSpeaking(),
+  // in-app voice typing (Android SpeechRecognizer, live words, no Google popup)
+  voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
+  screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
 };
 
 ''' + s[end:]
@@ -65,7 +68,7 @@ rep('''  customInstructions: "",
   connections: [],''', '''  customInstructions: "",
   connections: [],
   homeUrl: "https://www.google.com",''')
-rep('''const FIELDS = ["theme", "imageModel",''', '''const FIELDS = ["theme", "homeUrl", "imageModel",''')
+rep('''const FIELDS = ["theme", "whisperModel",''', '''const FIELDS = ["theme", "homeUrl", "whisperModel",''')
 rep('''function wire() {''', '''function copyText(t) {
   const ta = document.createElement("textarea");
   ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";

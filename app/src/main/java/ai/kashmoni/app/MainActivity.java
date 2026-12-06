@@ -15,7 +15,11 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.util.Base64;
 import android.view.Gravity;
@@ -89,6 +93,12 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private static final int PICK_FILES = 42;
     private static final int VOICE = 43;
+    private static final int MIC_PERMISSION = 44;
+    // in-app voice typing (no Google popup)
+    private SpeechRecognizer recognizer;
+    private boolean voiceActive = false;
+    private int silentRetries = 0;
+    private final StringBuilder voiceText = new StringBuilder();
     private static final int CAPTURE_PHOTO = 44;
     private Uri cameraOutputUri;
     private String voiceId = null;
@@ -292,8 +302,105 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------ in-app voice typing
+    private void voiceEvent(String type, String text) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("type", type);
+            o.put("text", text == null ? "" : text);
+            callJs("window.KMNative && KMNative.voice && KMNative.voice(" + JSONObject.quote(o.toString()) + ")");
+        } catch (Exception ignored) { }
+    }
+
+    private String joined(String partial) {
+        String base = voiceText.toString().trim();
+        if (partial == null || partial.trim().isEmpty()) return base;
+        return base.isEmpty() ? partial.trim() : base + " " + partial.trim();
+    }
+
+    private void startVoiceNow() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            voiceEvent("error", "unavailable");
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION);
+            return;
+        }
+        voiceActive = true;
+        silentRetries = 0;
+        voiceText.setLength(0);
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle params) { voiceEvent("listening", ""); }
+                @Override public void onBeginningOfSpeech() { }
+                @Override public void onRmsChanged(float rmsdB) { }
+                @Override public void onBufferReceived(byte[] buffer) { }
+                @Override public void onEndOfSpeech() { }
+                @Override public void onEvent(int eventType, Bundle params) { }
+
+                @Override public void onPartialResults(Bundle b) {
+                    ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (r != null && !r.isEmpty()) voiceEvent("partial", joined(r.get(0)));
+                }
+
+                @Override public void onResults(Bundle b) {
+                    ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (r != null && !r.isEmpty() && !r.get(0).trim().isEmpty()) {
+                        String t = joined(r.get(0));
+                        voiceText.setLength(0);
+                        voiceText.append(t);
+                        silentRetries = 0;
+                    }
+                    if (voiceActive) { listenOnce(); voiceEvent("partial", voiceText.toString()); }   // keep listening until you tap stop
+                    else voiceEvent("final", voiceText.toString());
+                }
+
+                @Override public void onError(int error) {
+                    boolean silence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+                    if (voiceActive && silence && silentRetries < 2) { silentRetries++; listenOnce(); return; }
+                    if (voiceActive && error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) { recognizer.cancel(); listenOnce(); return; }
+                    boolean wasActive = voiceActive;
+                    voiceActive = false;
+                    if (silence || !wasActive) { voiceEvent("final", voiceText.toString()); return; }
+                    String msg;
+                    switch (error) {
+                        case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: msg = "Microphone permission is off"; break;
+                        case SpeechRecognizer.ERROR_NETWORK:
+                        case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: msg = "No internet - download the offline speech pack in Android settings to type by voice offline"; break;
+                        case SpeechRecognizer.ERROR_AUDIO: msg = "Microphone problem"; break;
+                        default: msg = "Voice typing stopped (code " + error + ")";
+                    }
+                    if (voiceText.length() > 0) voiceEvent("final", voiceText.toString());
+                    else voiceEvent("error", msg);
+                }
+            });
+        }
+        listenOnce();
+    }
+
+    private void listenOnce() {
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        try { recognizer.startListening(i); }
+        catch (Exception e) { voiceActive = false; voiceEvent("error", "Could not start voice typing: " + e.getMessage()); }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != MIC_PERMISSION) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) startVoiceNow();
+        else voiceEvent("error", "Microphone permission denied - allow it in Android settings > Apps > Kash Moni AI");
+    }
+
     @Override
     protected void onDestroy() {
+        if (recognizer != null) recognizer.destroy();
         if (tts != null) tts.shutdown();
         super.onDestroy();
     }
@@ -595,7 +702,20 @@ public class MainActivity extends Activity {
             } catch (Exception e) { return 0; }
         }
 
-        /** Speech to text using Android's built-in voice typing. */
+        /** In-app voice typing: words stream to KMNative.voice() as you speak. */
+        @JavascriptInterface
+        public void voiceStart() { ui.post(() -> startVoiceNow()); }
+
+        @JavascriptInterface
+        public void voiceStop() {
+            ui.post(() -> {
+                voiceActive = false;
+                if (recognizer != null) recognizer.stopListening();
+                else voiceEvent("final", voiceText.toString());
+            });
+        }
+
+        /** Speech to text using Android's built-in voice typing popup (fallback). */
         @JavascriptInterface
         public void voiceInput(String id) {
             ui.post(() -> {
