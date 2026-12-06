@@ -48,8 +48,10 @@
     <div id="attach-row" class="attach-row hidden"></div>
     <div class="input-row">
       <button id="btn-attach" class="attach" title="Attach images or files" type="button">📎</button>
+      <button id="btn-camera" class="attach" title="Take a photo" type="button">📷</button>
       <button id="btn-mic" class="attach" title="Speak your message" type="button">🎤</button>
       <input type="file" id="file-input" multiple hidden>
+      <input type="file" id="camera-input" accept="image/*" capture="environment" hidden>
       <textarea id="input" rows="1" placeholder="Ask, or say what to build…" enterkeyhint="send"></textarea>
       <button id="btn-send" class="send" title="Send (Enter)">➤</button>
     </div>

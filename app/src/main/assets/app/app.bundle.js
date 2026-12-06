@@ -2138,7 +2138,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (writing) html += `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>`;
     if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
     box.innerHTML = html;
-    if (nearBottom || running) box.scrollTop = box.scrollHeight;
+    if (nearBottom) box.scrollTop = box.scrollHeight;
     updateChips();
   }
   function updateChips() {
@@ -2198,6 +2198,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     autosize();
     render();
     saveChats();
+    $("messages").scrollTop = $("messages").scrollHeight;
     await runChat(c);
   }
   async function runChat(c) {
@@ -3341,6 +3342,14 @@ Fix the code and call create_3d_model again.`;
       addFiles(e.target.files);
       e.target.value = "";
     };
+    const camBtn = $("btn-camera"), camInput = $("camera-input");
+    if (camBtn && camInput) {
+      camBtn.onclick = () => camInput.click();
+      camInput.onchange = (e) => {
+        addFiles(e.target.files);
+        e.target.value = "";
+      };
+    }
     $("attach-row").onclick = (e) => {
       const b = e.target.closest("[data-unattach]");
       if (b) {

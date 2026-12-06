@@ -89,6 +89,8 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private static final int PICK_FILES = 42;
     private static final int VOICE = 43;
+    private static final int CAPTURE_PHOTO = 44;
+    private Uri cameraOutputUri;
     private String voiceId = null;
     private TextToSpeech tts;
     private boolean ttsReady = false;
@@ -169,10 +171,28 @@ public class MainActivity extends Activity {
         chatView.addJavascriptInterface(new Bridge(), "KMAndroid");
         chatView.setWebChromeClient(new WebChromeClient() {
             // 📎 attach button: open Android's file picker
+            // 📷 camera button: when the input asks for capture, open the camera app
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
+                if (params != null && params.isCaptureEnabled()) {
+                    Uri out = createCameraUri();
+                    Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                    if (out != null && cam.resolveActivity(getPackageManager()) != null) {
+                        cameraOutputUri = out;
+                        cam.putExtra(MediaStore.EXTRA_OUTPUT, out);
+                        cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        try {
+                            startActivityForResult(cam, CAPTURE_PHOTO);
+                            return true;
+                        } catch (Exception ignored) {
+                            cameraOutputUri = null;
+                        }
+                    } else if (out != null) {
+                        try { getContentResolver().delete(out, null, null); } catch (Exception ignored) { }
+                    }
+                }
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType("*/*");
@@ -220,6 +240,20 @@ public class MainActivity extends Activity {
             voiceId = null;
             return;
         }
+        if (requestCode == CAPTURE_PHOTO) {
+            Uri out = cameraOutputUri;
+            cameraOutputUri = null;
+            if (fileCallback != null) {
+                if (resultCode == RESULT_OK && out != null) {
+                    fileCallback.onReceiveValue(new Uri[]{out});
+                } else {
+                    if (out != null) { try { getContentResolver().delete(out, null, null); } catch (Exception ignored) { } }
+                    fileCallback.onReceiveValue(null);
+                }
+                fileCallback = null;
+            }
+            return;
+        }
         if (requestCode != PICK_FILES || fileCallback == null) return;
         Uri[] result = null;
         if (resultCode == RESULT_OK && data != null) {
@@ -233,6 +267,20 @@ public class MainActivity extends Activity {
         }
         fileCallback.onReceiveValue(result);
         fileCallback = null;
+    }
+
+    // Creates an empty image row in the gallery that the camera app can write into.
+    // Android 10+ MediaStore insert works with no extra runtime permissions.
+    private Uri createCameraUri() {
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, "kashmoni-" + System.currentTimeMillis() + ".jpg");
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KashMoni");
+            return getContentResolver().insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     @Override

@@ -261,7 +261,9 @@ function render() {
   if (writing) html += `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>`;
   if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
   box.innerHTML = html;
-  if (nearBottom || running) box.scrollTop = box.scrollHeight;
+  // Follow a streaming reply only if you're already at the bottom. If you scroll
+  // up to read older messages while I'm thinking, we leave you where you are.
+  if (nearBottom) box.scrollTop = box.scrollHeight;
   updateChips();
 }
 
@@ -310,6 +312,7 @@ async function send(text) {
   c.updated = Date.now();
   $("input").value = ""; autosize();
   render(); saveChats();
+  $("messages").scrollTop = $("messages").scrollHeight; // jump to your new message
 
   await runChat(c);
 }
@@ -1149,6 +1152,11 @@ function wire() {
   wireMemory();
   $("btn-attach").onclick = () => $("file-input").click();
   $("file-input").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+  const camBtn = $("btn-camera"), camInput = $("camera-input");
+  if (camBtn && camInput) {
+    camBtn.onclick = () => camInput.click();
+    camInput.onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+  }
   $("attach-row").onclick = (e) => {
     const b = e.target.closest("[data-unattach]");
     if (b) { pendingFiles.splice(+b.dataset.unattach, 1); renderAttachments(); }
