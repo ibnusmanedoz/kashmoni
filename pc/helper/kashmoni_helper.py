@@ -36,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
