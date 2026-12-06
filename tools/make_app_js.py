@@ -27,6 +27,7 @@ const PLATFORM = {
   appBuild: async () => native.appBuild(),
   busy: (on) => native.taskBusy(on), // foreground service keeps the task alive when minimised
   openExternal: (url) => native.openExternal(url),
+  showBrowser: () => native.showBrowser(),
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
   stopSpeaking: () => native.stopSpeaking(),

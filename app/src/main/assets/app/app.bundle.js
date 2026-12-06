@@ -222,6 +222,9 @@
       end_line: { type: "integer" }
     }, ["path"]),
     fn("list_files", "List files in a workspace folder (skips node_modules etc.).", { path: { type: "string" }, depth: { type: "integer" } }),
+    fn("preview_document", "Open a document in a visual preview the user can look at (PDF pages as images, Word/Excel/PowerPoint text, CSV tables, Markdown, code, images, zip listings) and return its text so you can read it. Call this after you create a document, and whenever the user asks to preview, show or open a file.", {
+      path: { type: "string", description: 'File path inside the workspace, e.g. "invoice.pdf" or "reports/q3.xlsx".' }
+    }, ["path"]),
     fn("delete_path", "Delete a file or folder in the workspace.", { path: { type: "string" } }, ["path"]),
     fn("start_process", "Start a long-running command in the background (dev server, watcher). Returns the first log lines.", {
       command: { type: "string" },
@@ -895,6 +898,19 @@ ${args.command}
         return clip(await helper(ctx, "read", args), 3e4);
       case "list_files":
         return clip(await helper(ctx, "list", { path: args.path || "", depth: args.depth || 3 }));
+      case "preview_document": {
+        const r = await helper(ctx, "preview", { path: args.path });
+        if (!r || !r.ok) return `Error: ${r && r.error || "could not build the preview"}`;
+        const bits = [r.kind, r.size ? r.size < 1024 ? `${r.size} B` : `${Math.round(r.size / 1024)} KB` : "", r.pages ? `${r.pages} pages` : ""].filter(Boolean);
+        const text = String(r.text || "").trim();
+        return {
+          text: `Preview of ${r.path} is ready and shown to the user (${bits.join(", ")}).` + (r.note ? ` Note: ${r.note}` : "") + (text ? `
+
+--- text of the document ---
+${clip(text, 14e3)}` : ""),
+          artifact: { kind: "doc", url: r.url, path: r.path, title: r.title || String(args.path).split("/").pop(), fileKind: r.kind, pages: r.pages || 0, size: r.size || 0 }
+        };
+      }
       case "delete_path": {
         if (!always) await ask(`Kash Moni wants to delete **${args.path}** from your workspace. Allow?`, true);
         return clip(await helper(ctx, "delete", args));
@@ -1012,6 +1028,7 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 - Web tools: web_search and fetch_url for current information. Look things up instead of guessing when facts may have changed.
 - Creative tools: generate_image (images, icons, logos, edits of attached images) and create_3d_model (three.js 3D models/scenes shown in an interactive viewer; user can download GLB). When asked for a 3D model, build it from many well-proportioned parts with good materials, check the snapshot you get back, and fix anything that looks wrong.
 - Workspace tools: ${helperOk2 ? "AVAILABLE." : "NOT CONNECTED right now (the helper is not running). If the user wants an app built, tell them to start kashmoni_helper.py and check Settings."} A project folder ${platform.workspaceWhere || "on the user's computer"} where you can write files, run commands, start servers, and zip finished projects.
+- Documents: preview_document opens any workspace file in a preview the user can actually look at (PDF pages as images with zoom, Word/Excel/PowerPoint text, CSV tables, Markdown, code, images, zip listings) and gives you the document's text to work with. Call it yourself, without being asked, right after you create a document (PDF, .docx, .xlsx, .csv, .md) so the user can see what you made - and whenever they ask to preview, show, open or read a file they attached or that is in the workspace.
 
 ## How to work
 - Be direct and concise. Lead with the answer. Use short Markdown (lists, code blocks).
@@ -1906,6 +1923,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     busy: (on) => native.taskBusy(on),
     // foreground service keeps the task alive when minimised
     openExternal: (url) => native.openExternal(url),
+    showBrowser: () => native.showBrowser(),
     voiceInput: () => native.voiceInput(),
     speak: (t) => native.speak(t),
     stopSpeaking: () => native.stopSpeaking(),
@@ -2110,6 +2128,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
         return "Stopping the server";
       case "zip_project":
         return `Zipping ${cut(a.path, 30)}`;
+      case "preview_document":
+        return `Opening a preview of ${cut(a.path, 30)}`;
       case "call_api":
         return `${a.connection}: ${a.method || "GET"} ${cut(a.path, 30)}`;
       case "generate_image":
@@ -2162,7 +2182,28 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (a.kind === "3d") {
       return `<div class="art-card"><img class="art-img" src="${a.snapshot || ""}" alt="" data-open3d="${a.id}"><div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
     }
+    if (a.kind === "doc") {
+      const ic = { pdf: "📕", docx: "📘", xlsx: "📗", pptx: "📙", csv: "📊", md: "📝", image: "🖼", zip: "🗜", json: "🧾", text: "📄", html: "🌐" }[a.fileKind] || "📄";
+      const lbl = { pdf: "PDF", docx: "Word", xlsx: "Spreadsheet", pptx: "Slides", csv: "CSV", md: "Markdown", image: "Image", zip: "Zip", json: "JSON", text: "Text", html: "Web page", other: "File" }[a.fileKind] || "Document";
+      const info = [lbl, a.pages ? `${a.pages} page${a.pages > 1 ? "s" : ""}` : "", a.size ? a.size < 1024 ? `${a.size} B` : `${Math.round(a.size / 1024)} KB` : ""].filter(Boolean).join(" · ");
+      return `<div class="art-card doc-card"><div class="doc-head"><span class="doc-ic">${ic}</span><div class="doc-meta"><b>${escapeHtml(a.title || "document")}</b><span>${escapeHtml(info)}</span></div></div><div class="art-bar"><span title="${escapeHtml(a.path || "")}">${escapeHtml(a.path || "")}</span><button data-preview="${a.id}">👁 Open preview</button></div></div>`;
+    }
     return "";
+  }
+  async function openDocument(a) {
+    if (!a || !a.url) return;
+    const base = (settings.helperUrl || "").replace(/\/$/, "");
+    const url = /^https?:/i.test(a.url) ? a.url : base + a.url;
+    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
+      chrome.tabs.create({ url });
+      return;
+    }
+    try {
+      await PLATFORM.runTool("open_url", { url }, { settings, confirm: async () => true, http: PLATFORM.http });
+    } catch (e) {
+    }
+    if (PLATFORM.showBrowser) PLATFORM.showBrowser();
+    else if (PLATFORM.openExternal) PLATFORM.openExternal(url);
   }
   function userBubble(m, i) {
     const acts = msgActions(i, "user");
@@ -4037,6 +4078,12 @@ Fix the code and call create_3d_model again.`;
           $("view-img").classList.remove("hidden");
           $("img-full").src = a.url;
         }
+        return;
+      }
+      const pv = e.target.closest("[data-preview]");
+      if (pv) {
+        const a = findArtifact(pv.dataset.preview);
+        if (a) openDocument(a);
         return;
       }
       if (e.target.closest("[data-resume]")) {

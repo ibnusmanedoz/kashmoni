@@ -21,7 +21,9 @@ Security:
 """
 import argparse
 import json
+import mimetypes
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -32,11 +34,12 @@ import sys
 import threading
 import time
 import zipfile
+from html import unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
@@ -137,6 +140,491 @@ def shell_env(extra=None):
     env["PYTHONUNBUFFERED"] = "1"
     env.setdefault("BROWSER", "none")      # stop dev servers from opening browsers
     return env
+
+
+# ------------------------------------------------------------------ document preview
+# Turns a file in the workspace into a small HTML page you can look at in a
+# browser: PDF pages as images, Word/Excel/PowerPoint text, CSV tables,
+# Markdown, code, images, zip listings. Written to PREVIEW_DIR and served by
+# this helper; the URL carries a random key because a browser tab cannot send
+# the auth token.
+PREVIEW_DIR = CONFIG_DIR / "previews"
+PREVIEW_MAX_PAGES = 40          # PDF pages rendered as images
+PREVIEW_DPI = 110
+PREVIEW_KEEP = 40               # previews kept on disk
+PREVIEW_MAX_TEXT = 20000        # characters of extracted text given back to the AI
+
+PREVIEW_CSS = """
+:root{--bg:#0d1210;--panel:#141b18;--line:#26332d;--text:#e8efe9;--muted:#8fa39a;--green:#22c55e;--gold:#f5c542}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+header{position:sticky;top:0;z-index:9;background:rgba(20,27,24,.97);border-bottom:1px solid var(--line);padding:10px 14px}
+header .t{font-weight:700;word-break:break-word}
+header .sub{color:var(--muted);font-size:12.5px;margin-top:2px}
+header .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}
+header button,header a{background:transparent;border:1px solid var(--line);color:var(--text);border-radius:9px;padding:5px 11px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none}
+header button:hover,header a:hover{border-color:var(--green);color:var(--green)}
+main{--z:100%;padding:14px}
+.page{margin:0 0 18px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.page img{display:block;width:var(--z);height:auto;background:#fff}
+.pnum{color:var(--muted);font-size:12px;padding:6px 10px;border-top:1px solid var(--line)}
+pre{background:#0a0e0d;border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px;font-family:ui-monospace,Menlo,Consolas,monospace}
+table{border-collapse:collapse;font-size:13px;width:100%;background:#0a0e0d}
+td,th{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top}
+th{background:#1b2420}
+h1,h2,h3,h4{line-height:1.25}
+blockquote{border-left:3px solid var(--gold);margin:10px 0;padding:2px 12px;color:var(--muted)}
+code{background:#1b2420;padding:1px 5px;border-radius:5px;font-size:13px}
+img.doc{max-width:100%;height:auto;border-radius:12px;border:1px solid var(--line);background:#fff}
+.note{color:var(--muted);font-size:13px;background:var(--panel);border:1px dashed var(--line);border-radius:10px;padding:10px 12px;margin-bottom:14px}
+a{color:var(--green)}
+details{margin:16px 0;color:var(--muted)}
+summary{cursor:pointer}
+.wrap{overflow-x:auto}
+iframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:12px;background:#fff}
+"""
+
+PREVIEW_JS = """
+function setZ(v){ var m=document.querySelector('main'); if(m) m.style.setProperty('--z', v); }
+document.querySelectorAll('[data-z]').forEach(function(b){ b.addEventListener('click', function(){ setZ(b.getAttribute('data-z')); }); });
+"""
+
+
+def preview_key():
+    """Random key that is part of every preview URL (browsers can't send the token)."""
+    cfg = load_config()
+    if not cfg.get("preview_key"):
+        cfg["preview_key"] = secrets.token_urlsafe(12)
+        CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+    return cfg["preview_key"]
+
+
+def _tool(name):
+    return shutil.which(name)
+
+
+def _esc(t):
+    return (str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def _unesc(t):
+    return unescape(str(t))
+
+
+def doc_kind(p: Path) -> str:
+    e = p.suffix.lower()
+    if e == ".pdf":
+        return "pdf"
+    if e in (".docx", ".doc", ".odt", ".rtf"):
+        return "docx"
+    if e in (".xlsx", ".xlsm", ".xls", ".ods"):
+        return "xlsx"
+    if e in (".pptx", ".ppt", ".odp"):
+        return "pptx"
+    if e in (".csv", ".tsv"):
+        return "csv"
+    if e in (".md", ".markdown"):
+        return "md"
+    if e in (".html", ".htm"):
+        return "html"
+    if e in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
+        return "image"
+    if e == ".zip":
+        return "zip"
+    if e == ".json":
+        return "json"
+    if e in (".txt", ".log", ".md2", ".py", ".js", ".ts", ".jsx", ".tsx", ".css", ".sh", ".bash",
+             ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".c", ".h", ".cpp", ".java", ".kt",
+             ".sql", ".xml", ".rs", ".go", ".rb", ".php", ".env", ".gradle", ".jsonl", ".srt", ".vtt",
+             ".gitignore", ".dockerfile"):
+        return "text"
+    return "other"
+
+
+KIND_LABEL = {
+    "pdf": "PDF document", "docx": "Word document", "xlsx": "Spreadsheet", "pptx": "Presentation",
+    "csv": "Table (CSV)", "md": "Markdown", "html": "Web page", "image": "Image", "zip": "Zip archive",
+    "json": "JSON", "text": "Text file", "other": "File",
+}
+
+
+def _slug_for(p: Path) -> str:
+    return hashlib.sha1(str(p.resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+def _size_text(n):
+    n = float(n)
+    if n < 1024:
+        return f"{int(n)} B"
+    if n < 1048576:
+        return f"{n / 1024:.0f} KB"
+    return f"{n / 1048576:.1f} MB"
+
+
+def _md_to_html(text):
+    """Small Markdown -> HTML converter (headings, lists, code, quotes, inline)."""
+    out, in_code, in_ul, in_ol = [], False, False, False
+
+    def inline(s):
+        s = _esc(s)
+        s = re.sub(r"`([^`]+)`", lambda m: "<code>" + m.group(1) + "</code>", s)
+        s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
+        s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", s)
+        s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', s)
+        return s
+
+    def close_lists():
+        nonlocal in_ul, in_ol
+        if in_ul:
+            out.append("</ul>")
+            in_ul = False
+        if in_ol:
+            out.append("</ol>")
+            in_ol = False
+
+    for line in str(text).replace("\r\n", "\n").split("\n"):
+        if line.strip().startswith("```"):
+            close_lists()
+            out.append("</pre>" if in_code else "<pre><code>")
+            in_code = not in_code
+            continue
+        if in_code:
+            out.append(_esc(line))
+            continue
+        s = line.strip()
+        if not s:
+            close_lists()
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*)$", s)
+        if m:
+            close_lists()
+            lvl = min(len(m.group(1)) + 1, 6)
+            out.append(f"<h{lvl}>{inline(m.group(2))}</h{lvl}>")
+            continue
+        if re.match(r"^(-{3,}|\*{3,}|_{3,})$", s):
+            close_lists()
+            out.append("<hr>")
+            continue
+        if s.startswith(("> ", ">")):
+            close_lists()
+            out.append("<blockquote>" + inline(s.lstrip("> ")) + "</blockquote>")
+            continue
+        if re.match(r"^[-*+]\s+", s):
+            if not in_ul:
+                close_lists()
+                out.append("<ul>")
+                in_ul = True
+            out.append("<li>" + inline(re.sub(r"^[-*+]\s+", "", s)) + "</li>")
+            continue
+        if re.match(r"^\d+[.)]\s+", s):
+            if not in_ol:
+                close_lists()
+                out.append("<ol>")
+                in_ol = True
+            out.append("<li>" + inline(re.sub(r"^\d+[.)]\s+", "", s)) + "</li>")
+            continue
+        close_lists()
+        out.append("<p>" + inline(s) + "</p>")
+    if in_code:
+        out.append("</code></pre>")
+    close_lists()
+    return "\n".join(out)
+
+
+def _docx_html(p: Path):
+    with zipfile.ZipFile(p) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "replace")
+    body, text = [], []
+    for para in re.split(r"</w:p>", xml):
+        style = re.search(r'w:val="(Heading\d|Title)"', para)
+        raw = "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", para, re.S))
+        raw = re.sub(r"<[^>]+>", "", raw)
+        line = _unesc(raw).strip()
+        if not line:
+            continue
+        text.append(line)
+        if style:
+            lvl = 1 if style.group(1) == "Title" else min(int(style.group(1)[-1]) + 1, 6)
+            body.append(f"<h{lvl}>{_esc(line)}</h{lvl}>")
+        else:
+            body.append("<p>" + _esc(line) + "</p>")
+    return "\n".join(body), "\n".join(text)
+
+
+def _xlsx_html(p: Path):
+    with zipfile.ZipFile(p) as z:
+        names = z.namelist()
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            sx = z.read("xl/sharedStrings.xml").decode("utf-8", "replace")
+            for si in re.findall(r"<si>(.*?)</si>", sx, re.S):
+                shared.append(_unesc("".join(re.findall(r"<t[^>]*>(.*?)</t>", si, re.S))))
+        sheets = sorted([n for n in names if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)],
+                        key=lambda s: int(re.search(r"(\d+)", s.split("/")[-1]).group(1)))
+        body, text = [], []
+        for idx, sn in enumerate(sheets[:3], 1):
+            xml = z.read(sn).decode("utf-8", "replace")
+            rows = re.findall(r"<row[^>]*>(.*?)</row>", xml, re.S)
+            if not rows:
+                continue
+            body.append(f"<h3>Sheet {idx}</h3><div class='wrap'><table>")
+            for r_i, row in enumerate(rows[:300]):
+                cells = []
+                for cm in re.finditer(r"<c\s([^>]*?)(?:/>|>(.*?)</c>)", row, re.S):
+                    attrs, inner = cm.group(1) or "", cm.group(2) or ""
+                    typ = re.search(r't="([^"]+)"', attrs)
+                    val = ""
+                    if typ and typ.group(1) == "s":
+                        vm = re.search(r"<v>(.*?)</v>", inner, re.S)
+                        if vm and vm.group(1).strip().isdigit():
+                            i2 = int(vm.group(1))
+                            val = shared[i2] if 0 <= i2 < len(shared) else ""
+                    else:
+                        vm = re.search(r"<v>(.*?)</v>", inner, re.S)
+                        val = _unesc(vm.group(1)) if vm else ""
+                    cells.append(val)
+                while cells and not cells[-1]:
+                    cells.pop()
+                if not cells:
+                    continue
+                tag = "th" if r_i == 0 else "td"
+                body.append("<tr>" + "".join(f"<{tag}>{_esc(c)}</{tag}>" for c in cells) + "</tr>")
+                text.append(" | ".join(cells))
+            body.append("</table></div>")
+        return "\n".join(body), "\n".join(text)
+
+
+def _pptx_html(p: Path):
+    with zipfile.ZipFile(p) as z:
+        slides = sorted([n for n in z.namelist() if re.match(r"^ppt/slides/slide\d+\.xml$", n)],
+                        key=lambda s: int(re.search(r"(\d+)", s.split("/")[-1]).group(1)))
+        body, text = [], []
+        for i, sn in enumerate(slides[:40], 1):
+            xml = z.read(sn).decode("utf-8", "replace")
+            lines = [_unesc(re.sub(r"<[^>]+>", "", t)).strip() for t in re.findall(r"<a:t>(.*?)</a:t>", xml, re.S)]
+            lines = [l for l in lines if l]
+            if not lines:
+                continue
+            body.append(f"<h3>Slide {i}</h3><p>" + "</p><p>".join(_esc(l) for l in lines) + "</p>")
+            text.append(f"--- Slide {i}\n" + "\n".join(lines))
+        return "\n".join(body), "\n\n".join(text)
+
+
+def _csv_html(p: Path):
+    import csv as _csv
+    txt = _read_text(p)
+    delim = "\t" if p.suffix.lower() == ".tsv" else ","
+    if p.suffix.lower() not in (".tsv",):
+        try:
+            delim = _csv.Sniffer().sniff(txt[:4000], delimiters=",;\t|").delimiter
+        except Exception:
+            delim = ","
+    rows = list(_csv.reader(txt.splitlines(), delimiter=delim))[:400]
+    if not rows:
+        return "<div class='note'>The file is empty.</div>", ""
+    width = max(len(r) for r in rows)
+    body = ["<div class='wrap'><table>"]
+    for i, r in enumerate(rows):
+        cells = list(r) + [""] * (width - len(r))
+        tag = "th" if i == 0 else "td"
+        body.append("<tr>" + "".join(f"<{tag}>{_esc(c)}</{tag}>" for c in cells) + "</tr>")
+    body.append("</table></div>")
+    return "\n".join(body), "\n".join(" | ".join(r) for r in rows)
+
+
+def _text_from_zip_xml(p: Path, pattern, limit=400):
+    with zipfile.ZipFile(p) as z:
+        names = sorted([n for n in z.namelist() if re.match(pattern, n)])
+        chunks = []
+        for n in names[:limit]:
+            xml = z.read(n).decode("utf-8", "replace")
+            xml = re.sub(r"</w:p>|<w:br[^>]*/>", "\n", xml)
+            xml = re.sub(r"<w:tab[^>]*/>", "\t", xml)
+            xml = re.sub(r"<[^>]+>", "", xml)
+            chunks.append(_unesc(xml))
+        return "\n".join(chunks)
+
+
+def _read_text(p: Path, limit=2000000):
+    """Read a text file, stopping at `limit` bytes so huge logs cannot eat memory."""
+    with p.open("rb") as f:
+        data = f.read(limit)
+    txt = data.decode("utf-8", "replace")
+    if p.stat().st_size > limit:
+        txt += f"\n\n... [file is larger than {limit // 1000} KB - showing the start] ..."
+    return txt
+
+
+def build_preview(p: Path, force=False) -> dict:
+    """Render `p` into PREVIEW_DIR/<slug>/index.html. Returns info about it."""
+    kind = doc_kind(p)
+    slug = _slug_for(p)
+    out = PREVIEW_DIR / slug
+    index = out / "index.html"
+    meta_file = out / "info.json"
+    try:
+        fresh = (not force) and index.exists() and meta_file.exists() and index.stat().st_mtime >= p.stat().st_mtime
+    except Exception:
+        fresh = False
+    if fresh:
+        try:
+            info = json.loads(meta_file.read_text())
+            info["cached"] = True
+            return info
+        except Exception:
+            pass
+
+    if out.exists():
+        shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "meta.json").write_text(json.dumps({"path": str(p)}))
+
+    size = p.stat().st_size
+    body, text, note, extra, total_pages = "", "", "", "", 0
+
+    if kind == "pdf":
+        pdftoppm, pdftotext, pdfinfo = _tool("pdftoppm"), _tool("pdftotext"), _tool("pdfinfo")
+        if not pdftoppm:
+            note = ("PDF previews need the poppler tools on the machine running the helper: "
+                    "<code>pkg install poppler</code> (Termux) or <code>sudo apt install poppler-utils</code> (Linux).")
+        else:
+            if pdfinfo:
+                try:
+                    r = subprocess.run([pdfinfo, str(p)], capture_output=True, text=True, timeout=90)
+                    for line in r.stdout.splitlines():
+                        if line.lower().startswith("pages:"):
+                            total_pages = int(re.sub(r"\D", "", line.split(":", 1)[1]) or 0)
+                except Exception:
+                    total_pages = 0
+            try:
+                subprocess.run([pdftoppm, "-png", "-r", str(PREVIEW_DPI), "-f", "1", "-l", str(PREVIEW_MAX_PAGES),
+                                str(p), str(out / "p")], capture_output=True, timeout=900)
+            except Exception as e:
+                note = f"Rendering the pages failed: {_esc(e)}"
+            imgs = sorted(out.glob("p*.png"), key=lambda q: int(re.sub(r"\D", "", q.stem) or 0))
+            if imgs:
+                body = "\n".join(
+                    f'<section class="page"><img src="{q.name}" alt="Page {i}"><div class="pnum">Page {i}</div></section>'
+                    for i, q in enumerate(imgs, 1))
+            if total_pages > len(imgs) and imgs:
+                note = (note + " " if note else "") + f"Showing the first {len(imgs)} of {total_pages} pages."
+            if pdftotext:
+                try:
+                    r = subprocess.run([pdftotext, "-q", "-f", "1", "-l", "12", str(p), "-"],
+                                       capture_output=True, text=True, timeout=180)
+                    text = r.stdout or ""
+                except Exception:
+                    text = ""
+    elif kind == "docx":
+        try:
+            body, text = _docx_html(p)
+        except Exception as e:
+            note = f"Could not read this Word file ({_esc(e)})."
+        if not body:
+            try:
+                text = _text_from_zip_xml(p, r"^word/.*\.xml$")
+                body = "<pre>" + _esc(text) + "</pre>" if text.strip() else ""
+            except Exception:
+                pass
+    elif kind == "xlsx":
+        try:
+            body, text = _xlsx_html(p)
+        except Exception as e:
+            note = f"Could not read this spreadsheet ({_esc(e)})."
+    elif kind == "pptx":
+        try:
+            body, text = _pptx_html(p)
+        except Exception as e:
+            note = f"Could not read this presentation ({_esc(e)})."
+    elif kind == "csv":
+        try:
+            body, text = _csv_html(p)
+        except Exception as e:
+            note = f"Could not read this file ({_esc(e)})."
+    elif kind == "md":
+        text = _read_text(p)
+        body = _md_to_html(text)
+    elif kind in ("text", "json"):
+        text = _read_text(p)
+        if kind == "json":
+            try:
+                text = json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+            except Exception:
+                pass
+        body = "<pre><code>" + _esc(text) + "</code></pre>"
+    elif kind == "image":
+        shutil.copy2(p, out / ("doc" + p.suffix.lower()))
+        body = f'<img class="doc" src="doc{p.suffix.lower()}" alt="{_esc(p.name)}">'
+    elif kind == "html":
+        shutil.copy2(p, out / "doc.html")
+        extra = f'<iframe src="doc.html" sandbox="allow-same-origin"></iframe>'
+    elif kind == "zip":
+        rows = []
+        with zipfile.ZipFile(p) as z:
+            for i in z.infolist():
+                rows.append(f"<tr><td>{_esc(i.filename)}</td><td>{max(0, i.file_size)}</td></tr>")
+                if len(rows) >= 400:
+                    break
+        body = "<div class='wrap'><table><tr><th>File</th><th>Bytes</th></tr>" + "".join(rows) + "</table></div>"
+        text = "\n".join(re.sub(r"<[^>]+>", "", r) for r in rows)
+    else:
+        note = "There is no preview for this file type yet - use ⬇ Download."
+
+    payload = text.strip()
+    head = (f'<header><div class="t">{_esc(p.name)}</div><div class="sub">{KIND_LABEL.get(kind, "File")}'
+            f' · {_size_text(size)}'
+            + (f" · {total_pages} pages" if total_pages else (f" · {len(list(out.glob('p*.png')))} pages" if kind == "pdf" else ""))
+            + '</div><div class="acts">'
+            + ("" if kind != "pdf" else '<button data-z="100%">Fit</button><button data-z="160%">Zoom</button><button data-z="240%">Zoom +</button>')
+            + '<a href="__download">⬇ Download</a>'
+            + '<button onclick="window.print()">🖨 Print</button>'
+            + "</div></header>")
+    page = ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<title>{_esc(p.name)} - preview</title><style>{PREVIEW_CSS}</style></head><body>"
+            + head + "<main>"
+            + (f'<div class="note">{note}</div>' if note else "")
+            + body + extra
+            + (f'<details><summary>📄 Extracted text ({len(payload)} characters)</summary><pre>{_esc(payload[:60000])}</pre></details>' if payload and kind not in ("text", "json") else "")
+            + "</main><script>" + PREVIEW_JS + "</script></body></html>")
+    index.write_text(page, encoding="utf-8")
+
+    info = {"slug": slug, "kind": kind, "title": p.name, "size": size, "pages": total_pages,
+            "text": payload[:PREVIEW_MAX_TEXT], "note": re.sub(r"<[^>]+>", "", note)}
+    meta_file.write_text(json.dumps(info))
+    _tidy_previews()
+    return info
+
+
+def _tidy_previews():
+    try:
+        dirs = sorted([d for d in PREVIEW_DIR.iterdir() if d.is_dir()], key=lambda d: d.stat().st_mtime, reverse=True)
+        for d in dirs[PREVIEW_KEEP:]:
+            shutil.rmtree(d, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def act_preview(d):
+    """Build (or reuse) an HTML preview of a workspace file."""
+    raw = str(d.get("path") or "").strip()
+    if not raw:
+        return {"ok": False, "error": "no path given"}
+    try:
+        p = safe_path(raw, must_exist=True)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    if p.is_dir():
+        return {"ok": False, "error": "That is a folder - pass a file path."}
+    try:
+        info = build_preview(p, force=bool(d.get("force")))
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    info["ok"] = True
+    info["path"] = rel_to_ws(p)
+    info["url"] = "/preview/" + preview_key() + "/" + info["slug"] + "/index.html"
+    return info
 
 
 # ------------------------------------------------------------------ actions
@@ -619,7 +1107,7 @@ ACTIONS = {
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
     "stop": act_stop, "procs": act_procs, "zip": act_zip, "upload": act_upload,
-    "tts": act_tts, "voices": act_voices,
+    "tts": act_tts, "voices": act_voices, "preview": act_preview,
     "stt": act_stt, "update_check": act_update_check, "update_apply": act_update_apply, "update_rollback": act_update_rollback,
 }
 
@@ -656,11 +1144,62 @@ class Handler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
 
+    def _serve_preview(self, path):
+        """Serve /preview/<key>/<slug>/... (no token: a browser tab cannot send one)."""
+        parts = [x for x in path.split("/") if x]
+        if len(parts) < 3 or parts[0] != "preview" or not re.fullmatch(r"[0-9a-f]{16}", parts[2] or ""):
+            return self._send(404, {"ok": False, "error": "not found"})
+        if parts[1] != preview_key():
+            return self._send(404, {"ok": False, "error": "bad preview key"})
+        rest = parts[3:]
+        base = (PREVIEW_DIR / parts[2]).resolve()
+        try:
+            if base.parent != PREVIEW_DIR.resolve() or not base.is_dir():
+                return self._send(404, {"ok": False, "error": "preview not found"})
+        except Exception:
+            return self._send(404, {"ok": False, "error": "preview not found"})
+        attach = False
+        if rest == ["__download"]:
+            try:
+                target = Path(json.loads((base / "meta.json").read_text())["path"])
+            except Exception:
+                return self._send(404, {"ok": False, "error": "the original file is gone"})
+            attach = True
+        elif not rest:
+            target = base / "index.html"
+        else:
+            target = base / "/".join(rest)
+        try:
+            target = target.resolve()
+        except Exception:
+            return self._send(404, {"ok": False, "error": "not found"})
+        if not attach and target != base and base not in target.parents:
+            return self._send(404, {"ok": False, "error": "not found"})
+        if not target.is_file():
+            return self._send(404, {"ok": False, "error": "not found"})
+        try:
+            data = target.read_bytes()
+        except Exception as e:
+            return self._send(404, {"ok": False, "error": str(e)})
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or target.suffix.lower() in (".html", ".json", ".js", ".css"):
+            ctype += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        if attach:
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % target.name.replace('"', ""))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
         if u.path == "/ping":
             return self._send(200, {"ok": True, "app": "kashmoni-helper", "version": VERSION})
+        if u.path.startswith("/preview/"):
+            return self._serve_preview(u.path)
         if not self._authed(qs):
             return self._send(401, {"ok": False, "error": "Wrong or missing token"})
         if u.path == "/download":

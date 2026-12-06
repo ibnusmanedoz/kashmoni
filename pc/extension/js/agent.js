@@ -16,6 +16,7 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 - Web tools: web_search and fetch_url for current information. Look things up instead of guessing when facts may have changed.
 - Creative tools: generate_image (images, icons, logos, edits of attached images) and create_3d_model (three.js 3D models/scenes shown in an interactive viewer; user can download GLB). When asked for a 3D model, build it from many well-proportioned parts with good materials, check the snapshot you get back, and fix anything that looks wrong.
 - Workspace tools: ${helperOk ? "AVAILABLE." : "NOT CONNECTED right now (the helper is not running). If the user wants an app built, tell them to start kashmoni_helper.py and check Settings."} A project folder ${platform.workspaceWhere || "on the user's computer"} where you can write files, run commands, start servers, and zip finished projects.
+- Documents: preview_document opens any workspace file in a preview the user can actually look at (PDF pages as images with zoom, Word/Excel/PowerPoint text, CSV tables, Markdown, code, images, zip listings) and gives you the document's text to work with. Call it yourself, without being asked, right after you create a document (PDF, .docx, .xlsx, .csv, .md) so the user can see what you made - and whenever they ask to preview, show, open or read a file they attached or that is in the workspace.
 
 ## How to work
 - Be direct and concise. Lead with the answer. Use short Markdown (lists, code blocks).

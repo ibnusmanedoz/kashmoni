@@ -95,6 +95,9 @@ export const WORKSPACE_TOOLS = [
     path: { type: "string" }, start_line: { type: "integer" }, end_line: { type: "integer" },
   }, ["path"]),
   fn("list_files", "List files in a workspace folder (skips node_modules etc.).", { path: { type: "string" }, depth: { type: "integer" } }),
+  fn("preview_document", "Open a document in a visual preview the user can look at (PDF pages as images, Word/Excel/PowerPoint text, CSV tables, Markdown, code, images, zip listings) and return its text so you can read it. Call this after you create a document, and whenever the user asks to preview, show or open a file.", {
+    path: { type: "string", description: "File path inside the workspace, e.g. \"invoice.pdf\" or \"reports/q3.xlsx\"." },
+  }, ["path"]),
   fn("delete_path", "Delete a file or folder in the workspace.", { path: { type: "string" } }, ["path"]),
   fn("start_process", "Start a long-running command in the background (dev server, watcher). Returns the first log lines.", {
     command: { type: "string" }, cwd: { type: "string" }, name: { type: "string", description: "Short name, e.g. \"web\"." },
@@ -676,6 +679,18 @@ export async function runTool(name, args, ctx) {
     case "edit_file": return clip(await helper(ctx, "edit", args));
     case "read_file": return clip(await helper(ctx, "read", args), 30000);
     case "list_files": return clip(await helper(ctx, "list", { path: args.path || "", depth: args.depth || 3 }));
+    case "preview_document": {
+      const r = await helper(ctx, "preview", { path: args.path });
+      if (!r || !r.ok) return `Error: ${(r && r.error) || "could not build the preview"}`;
+      const bits = [r.kind, r.size ? (r.size < 1024 ? `${r.size} B` : `${Math.round(r.size / 1024)} KB`) : "", r.pages ? `${r.pages} pages` : ""].filter(Boolean);
+      const text = String(r.text || "").trim();
+      return {
+        text: `Preview of ${r.path} is ready and shown to the user (${bits.join(", ")}).`
+          + (r.note ? ` Note: ${r.note}` : "")
+          + (text ? `\n\n--- text of the document ---\n${clip(text, 14000)}` : ""),
+        artifact: { kind: "doc", url: r.url, path: r.path, title: r.title || String(args.path).split("/").pop(), fileKind: r.kind, pages: r.pages || 0, size: r.size || 0 },
+      };
+    }
     case "delete_path": {
       if (!always) await ask(`Kash Moni wants to delete **${args.path}** from your workspace. Allow?`, true);
       return clip(await helper(ctx, "delete", args));

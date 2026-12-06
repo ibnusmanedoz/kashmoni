@@ -26,7 +26,7 @@ tools/          Build helpers
 ## Install on the PC (Zorin / Ubuntu)
 
 ```bash
-sudo apt install -y git python3 nodejs npm
+sudo apt install -y git python3 nodejs npm poppler-utils
 cd ~ && git clone https://github.com/ibnusmanedoz/kashmoni.git kashmoni
 ```
 
@@ -53,6 +53,31 @@ cd ~ && git clone https://github.com/ibnusmanedoz/kashmoni.git kashmoni
    ```
    Paste the token it prints into ⚙ Settings → Workspace helper.
 4. **Or use the PC's helper over your hotspot:** on the PC, run `python3 kashmoni_helper.py --host 0.0.0.0`. In the app, set the address to `http://PC-IP:8765`. Find the PC's IP with `hostname -I`.
+
+## Document previews
+
+Attach a document — or let Kash Moni create one — and a **preview card** appears in the chat with an **👁 Open preview** button. Tapping it renders the document as a real, readable page (in the app's own browser on the phone, or a new tab on the PC):
+
+| File type | What you see |
+| --- | --- |
+| PDF | Every page as an image, with Fit / Zoom / Download / Print |
+| Word **.docx** (and .odt/.rtf) | Headings and paragraphs as styled text |
+| Excel **.xlsx**, **.csv** / .tsv | Real scrollable tables |
+| PowerPoint **.pptx** | Slide-by-slide text |
+| Markdown, code, JSON, logs, .txt | Formatted text / monospaced code |
+| Images | The full-size picture |
+| .zip | List of the files inside |
+
+Kash Moni can also *read* the document, because the preview extracts its text — so "summarise this PDF" or "check the totals in this spreadsheet" works on the actual content. Previews are built by the workspace helper, so nothing is uploaded anywhere.
+
+PDF pages need the poppler tools (installed once):
+
+```bash
+pkg install poppler              # Termux on the phone
+sudo apt install poppler-utils   # Zorin / Ubuntu
+```
+
+`termux/setup.sh` does it for you. Every other format works with plain Python — no extra packages.
 
 ## Read aloud
 
@@ -87,6 +112,7 @@ pip install edge-tts
 |---|---|
 | 📁 chip | Projects: separate chats, instructions and workspace folder for each project |
 | 📎 / 🎤 | Attach files or images / speak your message |
+| 📄 preview card | Open any document (PDF, Word, Excel, CSV, Markdown, images) in a readable preview |
 | 🔊 / 🔇 chip | Read replies aloud |
 | ⚡ Strong | Use your strong model for this message |
 | Settings → Spending | Daily/monthly budgets, "ask me every $X", and a usage table |

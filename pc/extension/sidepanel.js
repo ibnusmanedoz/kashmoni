@@ -160,6 +160,7 @@ function stepLabel(name, a = {}) {
     case "process_logs": return "Checking the server output";
     case "stop_process": return "Stopping the server";
     case "zip_project": return `Zipping ${cut(a.path, 30)}`;
+    case "preview_document": return `Opening a preview of ${cut(a.path, 30)}`;
     case "call_api": return `${a.connection}: ${a.method || "GET"} ${cut(a.path, 30)}`;
     case "generate_image": return `Creating an image: ${cut(a.prompt, 34)}`;
     case "create_3d_model": return `Building 3D model: ${cut(a.title, 34)}`;
@@ -202,7 +203,26 @@ function artifactCard(a) {
   if (a.kind === "3d") {
     return `<div class="art-card"><img class="art-img" src="${a.snapshot || ""}" alt="" data-open3d="${a.id}"><div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
   }
+  if (a.kind === "doc") {
+    const ic = { pdf: "📕", docx: "📘", xlsx: "📗", pptx: "📙", csv: "📊", md: "📝", image: "🖼", zip: "🗜", json: "🧾", text: "📄", html: "🌐" }[a.fileKind] || "📄";
+    const lbl = { pdf: "PDF", docx: "Word", xlsx: "Spreadsheet", pptx: "Slides", csv: "CSV", md: "Markdown", image: "Image", zip: "Zip", json: "JSON", text: "Text", html: "Web page", other: "File" }[a.fileKind] || "Document";
+    const info = [lbl, a.pages ? `${a.pages} page${a.pages > 1 ? "s" : ""}` : "", a.size ? (a.size < 1024 ? `${a.size} B` : `${Math.round(a.size / 1024)} KB`) : ""].filter(Boolean).join(" · ");
+    return `<div class="art-card doc-card"><div class="doc-head"><span class="doc-ic">${ic}</span><div class="doc-meta"><b>${escapeHtml(a.title || "document")}</b><span>${escapeHtml(info)}</span></div></div><div class="art-bar"><span title="${escapeHtml(a.path || "")}">${escapeHtml(a.path || "")}</span><button data-preview="${a.id}">👁 Open preview</button></div></div>`;
+  }
   return "";
+}
+
+// Opens a document preview in the browser (the app's own browser tab on Android).
+async function openDocument(a) {
+  if (!a || !a.url) return;
+  const base = (settings.helperUrl || "").replace(/\/$/, "");
+  const url = /^https?:/i.test(a.url) ? a.url : base + a.url;
+  if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) { chrome.tabs.create({ url }); return; }
+  try {
+    await PLATFORM.runTool("open_url", { url }, { settings, confirm: async () => true, http: PLATFORM.http });
+  } catch (e) { /* fall back below */ }
+  if (PLATFORM.showBrowser) PLATFORM.showBrowser();
+  else if (PLATFORM.openExternal) PLATFORM.openExternal(url);
 }
 
 function userBubble(m, i) {
@@ -1560,6 +1580,8 @@ function wire() {
     if (cd) { const a = findArtifact(cd.dataset.code3d); if (a) copyToClipboard(a.code); return; }
     if (di) { const a = findArtifact(di.dataset.dlimg); if (a) saveBlob(dataUrlToBlob(a.url), slug(a.prompt) + (a.url.startsWith("data:image/jpeg") ? ".jpg" : ".png")); return; }
     if (fu) { const a = findArtifact(fu.dataset.full); if (a) { $("view-img").classList.remove("hidden"); $("img-full").src = a.url; } return; }
+    const pv = e.target.closest("[data-preview]");
+    if (pv) { const a = findArtifact(pv.dataset.preview); if (a) openDocument(a); return; }
     if (e.target.closest("[data-resume]")) {
       const c = chats[current];
       if (c && !running) { c.interrupted = false; c.messages.push({ role: "user", content: "Please continue where you left off." }); runChat(c); }
