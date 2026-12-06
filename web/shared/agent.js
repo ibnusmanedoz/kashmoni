@@ -261,9 +261,9 @@ function selfUpdatePrompt(settings) {
 Your own source code is the GitHub repo ${repo}. You need the workspace helper and the GitHub connection ($GITHUB_TOKEN).
 1. In the workspace: if "kashmoni-src" is missing run: git clone https://x-access-token:$GITHUB_TOKEN@github.com/${repo}.git kashmoni-src - otherwise: git -C kashmoni-src pull
 2. Safety first: cd kashmoni-src && git tag backup-$(date +%Y%m%d-%H%M%S) && git push origin --tags
-3. Layout: pc/extension/ = the Brave extension and the SHARED code (sidepanel.js = UI, js/agent.js = brain/agent loop, js/tools.js = tools, sidepanel.html/.css). pc/helper/kashmoni_helper.py = workspace helper. web/ = Android UI (generated from pc/extension by build-web.sh; only web/tools-android.js, web/native.js, web/index.html and web/app-phone.css are Android-specific - web/app.js and web/app.css are generated, never edit them). app/src/main/java/ai/kashmoni/app/MainActivity.java = Android native code. tools/make_app_js.py converts sidepanel.js for Android with exact string replacements - if you edit a line it matches, update it too.
+3. FIRST read_file kashmoni-src/CODEMAP.md (short, always up to date). It says exactly which file and function to change, so DON'T explore the repo or read whole files. Jump to code with run_command: grep -n "<name>" <file>, then read_file with start_line/end_line around the hits. Generated files (web/app.js, web/app.css, web/shared/, app/src/main/assets/app/) are never edited.
 4. Make the smallest correct change with edit_file (never rewrite big files). Put shared features in pc/extension so both apps get them; mirror any sidepanel.html change in web/index.html.
-5. Check: node --check on changed .js files, python3 -m py_compile for the helper, then: bash build-web.sh (must succeed).
+5. Check: node --check on changed .js files, python3 -m py_compile for the helper, then: bash build-web.sh (must succeed). Update CODEMAP.md: add a change-log line, and fix the map if you added or moved something.
 6. git add -A && git commit -m "<clear message>" && git push. GitHub then builds the APK (about 8 minutes).
 7. Tell the user what changed and how to get it: PC = Settings > Updates > Install update; phone = the update banner (or Settings > Updates).
 If the user says the update broke something: git revert HEAD (or reset to the backup tag), push, and tell them to update again.`;

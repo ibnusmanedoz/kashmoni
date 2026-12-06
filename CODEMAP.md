@@ -1,0 +1,44 @@
+# Kash Moni AI – code map
+
+**Read this file first when changing the app. It is kept up to date with every change.**
+It tells you where things are, so you don't need to explore the repo. To jump to code, use
+`grep -n "<name>" <file>`. Then read only those lines with read_file start_line/end_line.
+Never read a whole big file.
+
+## Where things live
+
+| What | File | Key functions / ids |
+|---|---|---|
+| Chat UI, settings, history, voice, + menu, projects, spending (SHARED by PC and phone) | `pc/extension/sidepanel.js` (~1600 lines) | `wire()` hooks up all buttons; `render()` draws messages; `send()` → `runChat()` runs a task; `openSettings`/`saveSettings` + `FIELDS` list; `DEFAULTS` at the top; `ICON` = SVG icons; `wirePlusMenu`/`updatePills` (+ menu); `startVoice` → `recordWhisper`/`browserVoice`/`PLATFORM.voiceLive`; `speak*` (read aloud); `renderHistory` (sidebar); `localTool` (memory, 3D, images) |
+| Markup | `pc/extension/sidepanel.html` (PC) **and** `web/index.html` (phone): keep both in sync | header `#btn-history #btn-voice #btn-new #btn-settings`; composer `#btn-plus #plus-menu #btn-mic #btn-send`; settings `#view-settings` (`s-<field>` ids) |
+| Look and feel | `pc/extension/sidepanel.css` (shared design tokens, dark/light) + `web/app-phone.css` (phone-only tweaks) | |
+| Brain: system prompt, model calls, agent loop, retries, compaction | `pc/extension/js/agent.js` | `systemPrompt` (must stay identical between calls so the cache works: no times or random values), `callModel` (OpenRouter streaming, retries, `waitForNetwork`), `runAgent` (loop), `maybeCompact`, `selfUpdatePrompt` |
+| Tools the AI can call (browser via CDP, workspace, web, connections) | `pc/extension/js/tools.js` | `preview_document`; tool list `fn(...)` definitions; `runTool` executor (switch on name); confirm logic at top of `runTool` (`confirmMode`) |
+| Markdown renderer | `pc/extension/js/markdown.js` | `renderMarkdown` |
+| PC workspace helper (Python, runs commands/files/TTS/STT/updates) | `pc/helper/kashmoni_helper.py` (copy kept at `termux/kashmoni_helper.py`) | `act_<name>` per action, registered in the ACTIONS dict; `VERSION` |
+| Phone: UI glue | `tools/make_app_js.py` turns sidepanel.js into `web/app.js` with exact string replacements. If you edit a line it matches, update the matching string too, or the build fails with `NOT FOUND`. The Android `PLATFORM` object is defined here. | |
+| Phone: built-in browser tools | `web/tools-android.js` | |
+| Phone: JS ↔ Java bridge | `web/native.js` (JS side) and `app/src/main/java/ai/kashmoni/app/MainActivity.java` (`class Bridge`, `@JavascriptInterface` methods) | |
+| Phone: background keep-alive | `app/.../KeepAliveService.java` (foreground service while a task runs; `native.taskBusy`) | |
+| Build | `build-web.sh` (generates web/app.js, web/app.css, bundles into the APK assets). `.github/workflows/main.yml` builds the APK and publishes release `build-N` | |
+
+**Generated files: never edit them.** `web/app.js`, `web/app.css`, `web/shared/*`, `app/src/main/assets/app/*`.
+
+## How to add common things
+- **New setting:** add a default to `DEFAULTS`, add the name to `FIELDS` (or `NUM_FIELDS`) in sidepanel.js, and add an `<input id="s-<name>">` in **both** HTML files.
+- **New tool for the AI:** add an `fn(...)` definition and a `case` in `runTool` in tools.js. If the phone browser needs it, also add it to tools-android.js.
+- **New button:** markup in both HTML files, then wire it in `wire()` in sidepanel.js.
+- **New helper action:** write `def act_x(args)` and register it in ACTIONS. Bump `VERSION`. Copy the file to termux/.
+- **Android-only native feature:** add a Bridge method in MainActivity.java, a wrapper in native.js, and a hook on `PLATFORM` in make_app_js.py.
+
+## Rules
+- Keep `systemPrompt` output stable within a day. Anything that changes per call breaks prompt caching, and that costs money.
+- Check before pushing: `node --check` on changed .js files, `python3 -m py_compile` on the helper, then `bash build-web.sh` (it must succeed).
+- After your change, update this file if you added or moved something, and add a line to the change log below.
+
+## Change log (newest first)
+- Retry button after Stop/errors (`data-retry` in `render()` + handler in `wire()`); this CODEMAP.
+- Document previews (made by Kash Moni itself): `preview_document` tool in tools.js, `openDocument()` + `[data-preview]` cards in sidepanel.js, helper 1.4.6 converts RTF/ODS/ODP/old Office files.
+- build-13: full permission by default (`confirmMode: "never"`, migration flag `permV2`); Android KeepAliveService; `waitForNetwork` retries in `callModel`.
+- build-12: everything under the + menu; in-app Android voice (SpeechRecognizer); PC Whisper voice via helper `act_stt`; overlays offset beside the docked sidebar.
+- build-11: prompt-caching fixes (date only in the prompt, block-wise truncation); sidebar history; voice menu; premium redesign.

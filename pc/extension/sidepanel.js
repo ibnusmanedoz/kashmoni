@@ -15,6 +15,7 @@ const PLATFORM = {
 const $ = (id) => document.getElementById(id);
 // Line icons (inline SVG, inherit the text colour)
 const ICON = {
+  retry: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
  "send": "<svg class=\"i\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 19V5M5 12l7-7 7 7\"/></svg>",
  "stop": "<svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"7\" y=\"7\" width=\"10\" height=\"10\" rx=\"2\" fill=\"currentColor\"/></svg>",
  "speaker": "<svg class=\"i\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M11 5 6 9H3v6h3l5 4z\"/><path d=\"M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13\"/></svg>",
@@ -338,6 +339,9 @@ function render() {
   const writing = !!(running && draft && draft.content);
   flush(!!running && !writing);
   if (writing) html += `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>`;
+  const lastMsg = c.messages[c.messages.length - 1];
+  if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
+    html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
   if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
   box.innerHTML = html;
   // Follow a streaming reply only if you're already at the bottom. If you scroll
@@ -1598,6 +1602,16 @@ function wire() {
     if (pv) { const a = findArtifact(pv.dataset.preview); if (a) openDocument(a); return; }
     const pvu = e.target.closest("[data-preview-url]");
     if (pvu) { openDocument({ kind: "doc", url: pvu.dataset.previewUrl, title: pvu.dataset.previewTitle }); return; }
+    if (e.target.closest("[data-retry]")) {
+      const c = chats[current];
+      if (c && !running) {
+        // drop the "Stopped." / error note and carry on from your last request (work already done is kept, so it's cheap)
+        while (c.messages.length && c.messages[c.messages.length - 1].role === "error") c.messages.pop();
+        fixDangling(c);
+        runChat(c);
+      }
+      return;
+    }
     if (e.target.closest("[data-resume]")) {
       const c = chats[current];
       if (c && !running) { c.interrupted = false; c.messages.push({ role: "user", content: "Please continue where you left off." }); runChat(c); }

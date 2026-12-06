@@ -402,6 +402,7 @@ table.usage { width: 100%; margin-bottom: 12px; font-size: 12.5px; border: 1px s
 .update-banner .btn { height: 28px; padding: 0 12px; margin-left: auto; }
 .update-banner .icon { width: 28px; height: 28px; }
 .resume { text-align: center; }
+.resume .retry { display: inline-flex; align-items: center; gap: 6px; }
 
 /* ---------- images + 3D cards ---------- */
 .art-card { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--surface); box-shadow: var(--shadow-sm); }
