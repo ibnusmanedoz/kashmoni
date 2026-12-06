@@ -29,3 +29,8 @@ textarea#input { font-size: 16px; padding: 13px 16px 4px; }
 .mact { height: 24px; }
 /* narrow phones: keep project + Strong, the model is in Settings */
 @media (max-width: 400px) { #chip-model { display: none; } }
+/* phone: bigger touch targets in the sidebar and voice menu */
+.drawer .h-item { padding: 10px 8px 10px 12px; font-size: 14.5px; }
+.drawer .h-item button { opacity: .6; }
+.pop-item { padding: 9px 6px 9px 8px; }
+.popover { top: calc(58px + env(safe-area-inset-top)); }

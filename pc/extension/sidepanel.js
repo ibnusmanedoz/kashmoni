@@ -28,6 +28,7 @@ const ICON = {
  "cube": "<svg class=\"i\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9z\"/><path d=\"m4 7.5 8 4.5 8-4.5M12 12v9\"/></svg>",
  "clip": "<svg class=\"i\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7\"/></svg>"
 };
+ICON.play = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor"/></svg>';
 function applyTheme() {
   const t = settings.theme || "auto";
   if (t === "auto") document.documentElement.removeAttribute("data-theme");
@@ -80,7 +81,9 @@ async function load() {
   current = s.km_current && chats[s.km_current] ? s.km_current : null;
 }
 let saveTimer = null;
+function refreshSidebar() { if (isDocked() || !$("view-history").classList.contains("hidden")) renderHistory(); }
 function saveChats() {
+  refreshSidebar();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => chrome.storage.local.set({ km_chats: chats, km_current: current }), 250);
 }
@@ -482,9 +485,27 @@ function plainForSpeech(md) {
 // Read-aloud. Prefers clean Edge neural voices via the workspace helper;
 // falls back to the device voice when the helper is off or edge-tts is missing.
 const READER_VOICES = {
-  "en-US-AvaMultilingualNeural": "Ava (female)",
-  "en-US-AndrewMultilingualNeural": "Andrew (male)",
+  "en-US-AvaMultilingualNeural": "Ava",
+  "en-US-EmmaMultilingualNeural": "Emma",
+  "en-US-AndrewMultilingualNeural": "Andrew",
+  "en-US-BrianMultilingualNeural": "Brian",
+  "en-GB-SoniaNeural": "Sonia",
+  "en-GB-RyanNeural": "Ryan",
+  "en-NG-EzinneNeural": "Ezinne",
+  "en-NG-AbeoNeural": "Abeo",
 };
+// Shown in the voice menu at the top: [id, name, description]
+const VOICE_MENU = [
+  ["en-US-AvaMultilingualNeural", "Ava", "Female · US · warm"],
+  ["en-US-EmmaMultilingualNeural", "Emma", "Female · US · bright"],
+  ["en-US-AndrewMultilingualNeural", "Andrew", "Male · US · calm"],
+  ["en-US-BrianMultilingualNeural", "Brian", "Male · US · casual"],
+  ["en-GB-SoniaNeural", "Sonia", "Female · UK"],
+  ["en-GB-RyanNeural", "Ryan", "Male · UK"],
+  ["en-NG-EzinneNeural", "Ezinne", "Female · Nigeria"],
+  ["en-NG-AbeoNeural", "Abeo", "Male · Nigeria"],
+  ["system", "Device voice", "Works offline"],
+];
 let speechAudio = [];   // <audio> elements currently playing
 let speechSeq = 0;      // bumped to cancel an in-flight read-aloud
 
@@ -799,23 +820,95 @@ async function rollbackUpdate() {
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.reload) setTimeout(() => chrome.runtime.reload(), 3000);
 }
 
-// ------------------------------------------------------------------ history
+// ------------------------------------------------------------------ history sidebar
+const isDocked = () => window.matchMedia("(min-width: 860px)").matches;
 function openHistory() {
-  $("view-history").classList.remove("hidden");
-  $("history-search").value = "";
+  const d = $("view-history");
+  if (!isDocked() && !d.classList.contains("hidden")) { closeHistory(); return; }
+  d.classList.remove("hidden");
   renderHistory();
+  // focus the search box on computers only (on phones it would pop up the keyboard)
+  if (!isDocked() && window.matchMedia("(hover: hover)").matches) setTimeout(() => $("history-search").focus(), 50);
+}
+function closeHistory() { $("view-history").classList.add("hidden"); $("history-search").value = ""; }
+function dayBucket(t) {
+  const d = new Date(t), now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (t >= start) return "Today";
+  if (t >= start - 864e5) return "Yesterday";
+  if (t >= start - 7 * 864e5) return "Previous 7 days";
+  if (t >= start - 30 * 864e5) return "Previous 30 days";
+  return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 }
 function renderHistory() {
-  const q = $("history-search").value.toLowerCase();
+  const q = $("history-search").value.toLowerCase().trim();
   const all = $("history-all") && $("history-all").checked;
   const list = Object.values(chats).sort((a, b) => b.updated - a.updated)
-    .filter((c) => all || (c.project || "") === (settings.activeProject || ""))
+    .filter((c) => all || q || (c.project || "") === (settings.activeProject || ""))
     .filter((c) => !q || c.title.toLowerCase().includes(q) || c.messages.some((m) => String(typeof m.content === "string" ? m.content : m.display || "").toLowerCase().includes(q)));
-  $("history-list").innerHTML = list.length ? list.map((c) => `
-    <div class="h-item ${c.id === current ? "active" : ""}" data-id="${c.id}">
-      <div class="t"><div>${escapeHtml(c.title)}</div><div class="d">${new Date(c.updated).toLocaleString()} · ${c.messages.filter((m) => m.role === "user" && !m.auto).length} msgs${c.cost ? ` · $${c.cost.toFixed(4)}` : ""}</div></div>
+  const projName = (id) => ((settings.projects || []).find((p) => p.id === id) || {}).name || "";
+  let html = "", last = "";
+  for (const c of list) {
+    const g = dayBucket(c.updated);
+    if (g !== last) { html += `<div class="h-group">${escapeHtml(g)}</div>`; last = g; }
+    const proj = (all || q) && c.project ? `<div class="d">${escapeHtml(projName(c.project))}</div>` : "";
+    html += `<div class="h-item ${c.id === current ? "active" : ""}" data-id="${c.id}" title="${escapeHtml(c.title)}">
+      <div class="t"><div>${escapeHtml(c.title)}</div>${proj}</div>
       <button data-del="${c.id}" title="Delete">${ICON.trash}</button>
-    </div>`).join("") : '<div class="hint">No chats yet.</div>';
+    </div>`;
+  }
+  $("history-list").innerHTML = html || `<div class="h-empty">${q ? "No chats match your search." : "No chats yet. Start one below."}</div>`;
+}
+
+// ------------------------------------------------------------------ voice menu (top bar)
+function renderVoiceMenu() {
+  const cur = settings.readerVoice || DEFAULTS.readerVoice;
+  $("vm-auto").checked = !!settings.speakReplies;
+  $("vm-list").innerHTML = VOICE_MENU.map(([id, name, desc]) => `
+    <div class="pop-item ${id === cur ? "active" : ""}" data-voice="${id}" role="menuitemradio" aria-checked="${id === cur}">
+      <span class="pop-check">${id === cur ? ICON.check : ""}</span>
+      <span class="pop-text"><b>${escapeHtml(name)}</b><small>${escapeHtml(desc)}</small></span>
+      <button class="pop-play" data-preview="${id}" title="Preview ${escapeHtml(name)}" type="button">${ICON.play}</button>
+    </div>`).join("");
+}
+function toggleVoiceMenu(force) {
+  const m = $("voice-menu");
+  const open = force ?? m.classList.contains("hidden");
+  if (open) { renderVoiceMenu(); m.classList.remove("hidden"); $("btn-voice").classList.add("on"); }
+  else { m.classList.add("hidden"); $("btn-voice").classList.remove("on"); }
+}
+async function previewVoice(id) {
+  const before = settings.readerVoice;
+  settings.readerVoice = id;
+  try { await speak("Hi, I'm " + (id === "system" ? "your device voice" : READER_VOICES[id] || "your reader") + ". This is how I'll read your replies."); }
+  catch { /* ignore */ }
+  finally { settings.readerVoice = before; }
+}
+function wireVoiceMenu() {
+  $("btn-voice").onclick = (e) => { e.stopPropagation(); toggleVoiceMenu(); };
+  $("voice-menu").onclick = async (e) => {
+    e.stopPropagation();
+    const play = e.target.closest("[data-preview]");
+    if (play) { previewVoice(play.dataset.preview); return; }
+    const item = e.target.closest("[data-voice]");
+    if (item) {
+      settings.readerVoice = item.dataset.voice;
+      await saveStore();
+      renderVoiceMenu(); updateSpeakChip();
+      setStatus("Reader: " + readerName());
+    }
+  };
+  $("vm-auto").onchange = async () => {
+    settings.speakReplies = $("vm-auto").checked;
+    if (!settings.speakReplies) stopSpeaking();
+    updateSpeakChip(); await saveStore();
+  };
+  document.addEventListener("click", (e) => { if (!e.target.closest("#voice-menu")) toggleVoiceMenu(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    toggleVoiceMenu(false);
+    if (!isDocked() && !$("view-history").classList.contains("hidden")) closeHistory();
+  });
 }
 
 // ------------------------------------------------------------------ settings
@@ -1298,8 +1391,12 @@ function wire() {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($("input").value); }
   });
   $("btn-send").onclick = () => (running ? running.abort() : send($("input").value));
-  $("btn-new").onclick = () => { if (running) return; current = null; render(); saveChats(); $("input").focus(); };
+  const newChat = () => { if (running) return; current = null; render(); saveChats(); renderHistory(); if (!isDocked()) closeHistory(); $("input").focus(); };
+  $("btn-new").onclick = newChat;
+  $("drawer-new").onclick = newChat;
   $("btn-history").onclick = openHistory;
+  $("drawer-backdrop").onclick = closeHistory;
+  wireVoiceMenu();
   $("btn-settings").onclick = openSettings;
   $("chip-model").onclick = openSettings;
   $("strong").onchange = () => {
@@ -1327,7 +1424,7 @@ function wire() {
       saveChats(); renderHistory(); render(); return;
     }
     const item = e.target.closest(".h-item");
-    if (item && !running) { current = item.dataset.id; saveChats(); render(); $("view-history").classList.add("hidden"); $("messages").scrollTop = 1e9; }
+    if (item && !running) { current = item.dataset.id; saveChats(); render(); renderHistory(); if (!isDocked()) closeHistory(); $("messages").scrollTop = 1e9; }
   };
   $("messages").addEventListener("click", (e) => {
     const o3 = e.target.closest("[data-open3d]"), gl = e.target.closest("[data-glb]"), cd = e.target.closest("[data-code3d]");
@@ -1376,6 +1473,8 @@ function wire() {
   render();
   renderProjectChip();
   updateSpeakChip();
+  renderHistory();
+  window.addEventListener("resize", () => { if (isDocked()) renderHistory(); });
   checkHelper().then(() => checkUpdates(false)).catch(() => {});
   setInterval(() => { if (!running) checkHelper(); }, 20000);
   $("input").focus();

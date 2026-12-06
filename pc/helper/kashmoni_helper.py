@@ -36,14 +36,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
 TTS_DEFAULT_VOICE = "en-US-AvaMultilingualNeural"
 TTS_VOICES = {
     "en-US-AvaMultilingualNeural": "Ava — female, US (natural)",
+    "en-US-EmmaMultilingualNeural": "Emma — female, US (natural)",
     "en-US-AndrewMultilingualNeural": "Andrew — male, US (natural)",
+    "en-US-BrianMultilingualNeural": "Brian — male, US (natural)",
+    "en-GB-SoniaNeural": "Sonia — female, UK",
+    "en-GB-RyanNeural": "Ryan — male, UK",
+    "en-NG-EzinneNeural": "Ezinne — female, Nigeria",
+    "en-NG-AbeoNeural": "Abeo — male, Nigeria",
 }
 TTS_MAX_CHARS = 3000                        # per request
 DEFAULT_WORKSPACE = Path.home() / "KashMoniProjects"
