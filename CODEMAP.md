@@ -37,6 +37,7 @@ Never read a whole big file.
 - After your change, update this file if you added or moved something, and add a line to the change log below.
 
 ## Change log (newest first)
+- Model picker (`#pill-model`, `#model-menu`; `currentModel`/`renderModelMenu`/`pickModel` in sidepanel.js; choice saved as `settings.pick`). "Auto" = `tryFree` in agent.js: the free model (`settings.freeModel`, default openrouter/free) answers plain chat; if it calls a tool, only promises to act, fails or hits its limit (30-min cooldown), the main model takes over. Quick models list: `settings.quickModels`.
 - Retry button after Stop/errors (`data-retry` in `render()` + handler in `wire()`); this CODEMAP.
 - Document previews (made by Kash Moni itself): `preview_document` tool in tools.js, `openDocument()` + `[data-preview]` cards in sidepanel.js, helper 1.4.6 converts RTF/ODS/ODP/old Office files.
 - build-13: full permission by default (`confirmMode: "never"`, migration flag `permV2`); Android KeepAliveService; `waitForNetwork` retries in `callModel`.

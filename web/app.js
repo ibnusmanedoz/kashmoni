@@ -59,6 +59,9 @@ const DEFAULTS = {
   helperUrl: "http://127.0.0.1:8765",
   helperToken: "",
   confirmMode: "never",
+  pick: "auto",                 // model picker choice: "auto" (free for chat, main model for tasks) or a model id
+  freeModel: "openrouter/free",
+  quickModels: "",
   maxSteps: 40,
   customInstructions: "",
   connections: [],
@@ -415,7 +418,7 @@ function wirePlusMenu() {
   });
   $("pm-shot").onclick = attachScreenshot;
   $("pm-project").onclick = openProjects;
-  $("pm-model").onclick = openSettings;
+  $("pm-model").onclick = (e) => { e.stopPropagation(); toggleModelMenu(true); };
   $("pm-speak").onchange = async () => { settings.speakReplies = $("pm-speak").checked; if (!settings.speakReplies) stopSpeaking(); updateSpeakChip(); await saveStore(); };
   $("pill-strong").onclick = () => { $("strong").checked = false; updateChips(); };
   $("pill-project").onclick = openProjects;
@@ -423,11 +426,72 @@ function wirePlusMenu() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") togglePlusMenu(false); });
 }
 
+// ------------------------------------------------------------------ model picker
+// What the next message uses: "auto" (free model for plain chat, main model for tasks) or a model id.
+function currentModel() {
+  if ($("strong").checked && settings.strongModel) return settings.strongModel;
+  const p = settings.pick || "auto";
+  if (p === "auto") return settings.freeModel ? "auto" : settings.model;
+  return p;
+}
+function modelLabel(m) {
+  if (m === "auto") return "Auto";
+  if (!m) return "no model";
+  if (m === settings.freeModel) return "Free";
+  return m.split("/").pop().replace(/:free$/, " (free)").replace(/-\d{2}-\d{2}$|-\d{8}$/, "");
+}
+function quickModels() {
+  return String(settings.quickModels || "").split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
+}
+function renderModelMenu() {
+  const cur = currentModel();
+  const TICK = '<svg class="tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+  const item = (id, label, sub, on) => `<button class="pm-item${on ? " on" : ""}" data-pick="${escapeHtml(id)}" type="button"><span class="pm-label">${escapeHtml(label)}${sub ? `<small>${escapeHtml(sub)}</small>` : ""}</span>${TICK}</button>`;
+  const strongOn = $("strong").checked && settings.strongModel;
+  let h = "";
+  if (settings.freeModel) h += item("auto", "Auto", `Free for chat, ${modelLabel(settings.model)} for tasks`, !strongOn && cur === "auto");
+  h += item(settings.model, modelLabel(settings.model), "Main model - always this one", !strongOn && cur === settings.model);
+  if (settings.strongModel) h += item("strong", "Strong · " + modelLabel(settings.strongModel), "For big or hard jobs", !!strongOn);
+  if (settings.freeModel) h += item(settings.freeModel, "Free only", "$0 - daily limits, may be slower", !strongOn && cur === settings.freeModel);
+  const extra = quickModels().filter((m) => m !== settings.model && m !== settings.strongModel && m !== settings.freeModel);
+  if (extra.length) h += `<div class="pm-sep"></div><div class="mm-head">Quick models</div>` + extra.map((m) => item(m, modelLabel(m), m, !strongOn && cur === m)).join("");
+  h += `<div class="pm-sep"></div><button class="pm-item" data-pick="__more" type="button"><span class="pm-label">More models…<small>Add or change models in Settings</small></span></button>`;
+  $("model-menu").innerHTML = h;
+}
+function toggleModelMenu(force) {
+  const m = $("model-menu");
+  const open = force ?? m.classList.contains("hidden");
+  if (open) { togglePlusMenu(false); renderModelMenu(); }
+  m.classList.toggle("hidden", !open);
+}
+async function pickModel(id) {
+  toggleModelMenu(false);
+  if (id === "__more") { openSettings(); const f = $("s-quickModels"); if (f) setTimeout(() => f.scrollIntoView({ block: "center" }), 50); return; }
+  if (id === "strong") { $("strong").checked = true; updateChips(); return; }
+  $("strong").checked = false;
+  settings.pick = id;
+  updateChips();
+  await saveStore();
+}
+function wireModelMenu() {
+  $("pill-model").onclick = (e) => { e.stopPropagation(); toggleModelMenu(); };
+  $("model-menu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const b = e.target.closest("[data-pick]");
+    if (b) pickModel(b.dataset.pick);
+  });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#model-menu") && !e.target.closest("#pill-model") && !e.target.closest("#pm-model")) toggleModelMenu(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") toggleModelMenu(false); });
+}
+
 function updateChips() {
   const c = chats[current];
-  const m = $("strong").checked && settings.strongModel ? settings.strongModel : settings.model;
-  $("chip-model").textContent = (m || "no model").split("/").pop();
-  $("chip-model").title = "Model: " + m + " (click to change)";
+  const m = currentModel();
+  $("chip-model").textContent = modelLabel(m);
+  $("chip-model").title = "Model: " + (m === "auto" ? `Auto (free for chat, ${settings.model} for tasks)` : m);
+  $("pill-model").querySelector("span").textContent = modelLabel(m);
+  $("pill-model").title = $("chip-model").title + " - tap to change";
+  $("pill-model").classList.toggle("hidden", !!($("strong").checked && settings.strongModel)); // the Strong pill shows instead
   const cost = c ? c.cost || 0 : 0;
   $("chip-cost").textContent = cost ? `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}` : "";
   $("chip-cost").title = c ? `This chat: ${c.tokens || 0} tokens, $${cost.toFixed(5)}` : "";
@@ -476,7 +540,7 @@ async function send(text) {
 
 async function runChat(c) {
   stopSpeaking();
-  const model = $("strong").checked && settings.strongModel ? settings.strongModel : settings.model;
+  const model = currentModel();
   running = new AbortController();
   c.running = true; c.interrupted = false; saveChats();
   render();
@@ -504,7 +568,8 @@ async function runChat(c) {
         }
       },
     }, PLATFORM);
-    setStatus("Done");
+    const lastAi = [...c.messages].reverse().find((m) => m.role === "assistant");
+    setStatus(model === "auto" && lastAi && lastAi.model && /:free$|^openrouter\/free/.test(lastAi.model) ? "Done · answered free ($0)" : "Done");
     if (settings.speakReplies) {
       const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
       if (last) speak(last.content);
@@ -1089,7 +1154,7 @@ function wireVoiceMenu() {
 
 // ------------------------------------------------------------------ settings
 const NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn"];
-const FIELDS = ["theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
+const FIELDS = ["theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
 function openSettings() {
   FIELDS.forEach((f) => { $("s-" + f).value = settings[f] ?? ""; });
   renderConnections();
@@ -1604,7 +1669,8 @@ function wire() {
   $("drawer-backdrop").onclick = closeHistory;
   wireVoiceMenu();
   $("btn-settings").onclick = openSettings;
-  $("chip-model").onclick = openSettings;
+  $("chip-model").onclick = (e) => { e.stopPropagation(); toggleModelMenu(true); };
+  wireModelMenu();
   $("strong").onchange = () => {
     if ($("strong").checked && !settings.strongModel) { $("strong").checked = false; openSettings(); $("s-key-result").textContent = "Set a strong model first."; }
     updateChips();

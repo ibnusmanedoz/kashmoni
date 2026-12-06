@@ -167,7 +167,7 @@ function mergeReasoningDetails(acc, items) {
 }
 
 // Calls OpenRouter with streaming. onDelta(acc) is called as text arrives.
-async function callModel(settings, model, messages, tools, signal, platform, onDelta) {
+async function callModel(settings, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
   const body = { model, messages, usage: { include: true }, stream: true };
   if (tools && tools.length) { body.tools = tools; body.tool_choice = "auto"; }
   if (settings.fallbackModel && settings.fallbackModel !== model) body.models = [model, settings.fallbackModel];
@@ -182,7 +182,7 @@ async function callModel(settings, model, messages, tools, signal, platform, onD
   };
   let lastErr;
   let netFails = 0;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < maxTries; attempt++) {
     const acc = { content: "", reasoning: "", reasoning_details: [], tool_calls: [], usage: null, model: null, error: null };
     const onLine = (line) => {
       if (!line.startsWith("data:")) return; // ": OPENROUTER PROCESSING" keep-alives etc.
@@ -222,7 +222,7 @@ async function callModel(settings, model, messages, tools, signal, platform, onD
       lastErr = new Error("Network error reaching OpenRouter. Check your internet connection.");
       // The phone may have cut the connection while the app was minimised or offline:
       // wait until we're back and online, then try again (network drops don't use up the 3 tries).
-      if (++netFails <= 8) {
+      if (maxTries > 1 && ++netFails <= 8) {
         await waitForNetwork(signal, 1500 * Math.min(netFails, 4));
         attempt--;
       }
@@ -330,7 +330,30 @@ async function maybeCompact(chat, settings, model, platform, signal, hooks) {
  * hooks: { onUpdate(), confirm(q), onStatus(text), onStream(acc), onStreamEnd(), localTool(name, args),
  *          onCost(amount, model), beforeStep(taskCostSoFar) }
  */
+// "Auto" model: each new request first goes to a free model. If it answers in plain words, that's it ($0).
+// If it wants to use a tool (a real task), fails, or hits its daily limit, DeepSeek takes over.
+let freeCooldownUntil = 0;
+async function tryFree(settings, messages, tools, signal, platform, onDelta) {
+  if (!settings.freeModel || Date.now() < freeCooldownUntil) return null;
+  try {
+    const free = { ...settings, fallbackModel: "", reasoning: "default", maxTokens: 0 };
+    const msg = await callModel(free, settings.freeModel, messages, tools, signal, platform, onDelta, 1);
+    const text = (msg.content || "").trim();
+    if (msg.tool_calls.length || !text) return null; // a task, or nothing useful: hand over
+    // "Sure, let me open that..." without actually doing it = the free model can't handle the task
+    if (/^(sure|ok(ay)?|alright|great)?[\s,.!]*(let me|i'?ll|i will|i'm going to|one moment)\b/i.test(text) && text.length < 400) return null;
+    if (/\b(i (can(no|')t|am unable to|don'?t have (access|the ability))|as an ai)\b/i.test(text)) return null;
+    return msg;
+  } catch (e) {
+    if (e.name === "AbortError") throw e;
+    if (/\b(429|rate|limit|quota|credits)\b/i.test(e.message || "")) freeCooldownUntil = Date.now() + 30 * 60 * 1000;
+    return null;
+  }
+}
+
 export async function runAgent(chat, settings, model, helperOk, signal, hooks, platform) {
+  const auto = model === "auto";
+  if (auto) model = settings.model;
   const tools = [...platform.toolList(helperOk), ...(connectionList(settings).length ? CONNECTION_TOOLS : []),
     ...(settings.memoryOn === false ? MEMORY_TOOLS.filter((t) => t.function.name === "search_chats") : MEMORY_TOOLS),
     ...CREATIVE_TOOLS];
@@ -343,7 +366,11 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
     try { await maybeCompact(chat, settings, model, platform, signal, { ...hooks, onCost: (c, m) => addCost(c, m) }); } catch (e) { if (e.name === "AbortError") throw e; }
     hooks.onStatus(step === 0 ? "Thinking…" : `Working… (step ${step + 1})`);
     const messages = [{ role: "system", content: systemPrompt(settings, helperOk, platform) }, ...prepareMessages(chat.messages, chat.summary)];
-    const msg = await callModel(settings, model, messages, tools, signal, platform, hooks.onStream);
+    let msg = auto && step === 0 ? await tryFree(settings, messages, tools, signal, platform, hooks.onStream) : null;
+    if (!msg) {
+      if (auto && step === 0 && hooks.onStreamEnd) hooks.onStreamEnd(); // clear any half-written free answer
+      msg = await callModel(settings, model, messages, tools, signal, platform, hooks.onStream);
+    }
     const u = msg.usage || {};
     addCost(u.cost, msg.model || model);
     chat.tokens = (chat.tokens || 0) + (Number(u.total_tokens) || 0);

@@ -28,7 +28,6 @@ textarea#input { font-size: 16px; padding: 13px 16px 4px; }
 .msg.user .mact-row { position: static; justify-content: flex-end; margin: 2px -8px -6px 0; }
 .mact { height: 24px; }
 /* narrow phones: keep project + Strong, the model is in Settings */
-@media (max-width: 400px) { #chip-model { display: none; } }
 /* phone: bigger touch targets in the sidebar and voice menu */
 .drawer .h-item { padding: 10px 8px 10px 12px; font-size: 14.5px; }
 .drawer .h-item button { opacity: .6; }

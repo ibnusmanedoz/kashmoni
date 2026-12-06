@@ -1173,7 +1173,7 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
       for (const k of Object.keys(it)) if (!(k in prev)) prev[k] = it[k];
     }
   }
-  async function callModel(settings2, model, messages, tools, signal, platform, onDelta) {
+  async function callModel(settings2, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
     const body = { model, messages, usage: { include: true }, stream: true };
     if (tools && tools.length) {
       body.tools = tools;
@@ -1191,7 +1191,7 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
     };
     let lastErr;
     let netFails = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < maxTries; attempt++) {
       const acc = { content: "", reasoning: "", reasoning_details: [], tool_calls: [], usage: null, model: null, error: null };
       const onLine = (line) => {
         if (!line.startsWith("data:")) return;
@@ -1242,7 +1242,7 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
       } catch (e) {
         if (e.name === "AbortError") throw e;
         lastErr = new Error("Network error reaching OpenRouter. Check your internet connection.");
-        if (++netFails <= 8) {
+        if (maxTries > 1 && ++netFails <= 8) {
           await waitForNetwork(signal, 1500 * Math.min(netFails, 4));
           attempt--;
         }
@@ -1344,7 +1344,26 @@ ${lines.join("\n").slice(0, 12e4)}`;
     if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model);
     if (res.content) chat2.summary = { text: res.content.trim(), upto: cut2 };
   }
+  var freeCooldownUntil = 0;
+  async function tryFree(settings2, messages, tools, signal, platform, onDelta) {
+    if (!settings2.freeModel || Date.now() < freeCooldownUntil) return null;
+    try {
+      const free = { ...settings2, fallbackModel: "", reasoning: "default", maxTokens: 0 };
+      const msg = await callModel(free, settings2.freeModel, messages, tools, signal, platform, onDelta, 1);
+      const text = (msg.content || "").trim();
+      if (msg.tool_calls.length || !text) return null;
+      if (/^(sure|ok(ay)?|alright|great)?[\s,.!]*(let me|i'?ll|i will|i'm going to|one moment)\b/i.test(text) && text.length < 400) return null;
+      if (/\b(i (can(no|')t|am unable to|don'?t have (access|the ability))|as an ai)\b/i.test(text)) return null;
+      return msg;
+    } catch (e) {
+      if (e.name === "AbortError") throw e;
+      if (/\b(429|rate|limit|quota|credits)\b/i.test(e.message || "")) freeCooldownUntil = Date.now() + 30 * 60 * 1e3;
+      return null;
+    }
+  }
   async function runAgent(chat2, settings2, model, helperOk2, signal, hooks, platform) {
+    const auto = model === "auto";
+    if (auto) model = settings2.model;
     const tools = [
       ...platform.toolList(helperOk2),
       ...connectionList(settings2).length ? CONNECTION_TOOLS : [],
@@ -1370,7 +1389,11 @@ ${lines.join("\n").slice(0, 12e4)}`;
       }
       hooks.onStatus(step === 0 ? "Thinking…" : `Working… (step ${step + 1})`);
       const messages = [{ role: "system", content: systemPrompt(settings2, helperOk2, platform) }, ...prepareMessages(chat2.messages, chat2.summary)];
-      const msg = await callModel(settings2, model, messages, tools, signal, platform, hooks.onStream);
+      let msg = auto && step === 0 ? await tryFree(settings2, messages, tools, signal, platform, hooks.onStream) : null;
+      if (!msg) {
+        if (auto && step === 0 && hooks.onStreamEnd) hooks.onStreamEnd();
+        msg = await callModel(settings2, model, messages, tools, signal, platform, hooks.onStream);
+      }
       const u = msg.usage || {};
       addCost(u.cost, msg.model || model);
       chat2.tokens = (chat2.tokens || 0) + (Number(u.total_tokens) || 0);
@@ -1966,6 +1989,10 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     helperUrl: "http://127.0.0.1:8765",
     helperToken: "",
     confirmMode: "never",
+    pick: "auto",
+    // model picker choice: "auto" (free for chat, main model for tasks) or a model id
+    freeModel: "openrouter/free",
+    quickModels: "",
     maxSteps: 40,
     customInstructions: "",
     connections: [],
@@ -2398,7 +2425,10 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     });
     $("pm-shot").onclick = attachScreenshot;
     $("pm-project").onclick = openProjects;
-    $("pm-model").onclick = openSettings;
+    $("pm-model").onclick = (e) => {
+      e.stopPropagation();
+      toggleModelMenu(true);
+    };
     $("pm-speak").onchange = async () => {
       settings.speakReplies = $("pm-speak").checked;
       if (!settings.speakReplies) stopSpeaking();
@@ -2417,11 +2447,88 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       if (e.key === "Escape") togglePlusMenu(false);
     });
   }
+  function currentModel() {
+    if ($("strong").checked && settings.strongModel) return settings.strongModel;
+    const p = settings.pick || "auto";
+    if (p === "auto") return settings.freeModel ? "auto" : settings.model;
+    return p;
+  }
+  function modelLabel(m) {
+    if (m === "auto") return "Auto";
+    if (!m) return "no model";
+    if (m === settings.freeModel) return "Free";
+    return m.split("/").pop().replace(/:free$/, " (free)").replace(/-\d{2}-\d{2}$|-\d{8}$/, "");
+  }
+  function quickModels() {
+    return String(settings.quickModels || "").split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
+  }
+  function renderModelMenu() {
+    const cur = currentModel();
+    const TICK = '<svg class="tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+    const item = (id, label, sub, on) => `<button class="pm-item${on ? " on" : ""}" data-pick="${escapeHtml(id)}" type="button"><span class="pm-label">${escapeHtml(label)}${sub ? `<small>${escapeHtml(sub)}</small>` : ""}</span>${TICK}</button>`;
+    const strongOn = $("strong").checked && settings.strongModel;
+    let h = "";
+    if (settings.freeModel) h += item("auto", "Auto", `Free for chat, ${modelLabel(settings.model)} for tasks`, !strongOn && cur === "auto");
+    h += item(settings.model, modelLabel(settings.model), "Main model - always this one", !strongOn && cur === settings.model);
+    if (settings.strongModel) h += item("strong", "Strong · " + modelLabel(settings.strongModel), "For big or hard jobs", !!strongOn);
+    if (settings.freeModel) h += item(settings.freeModel, "Free only", "$0 - daily limits, may be slower", !strongOn && cur === settings.freeModel);
+    const extra = quickModels().filter((m) => m !== settings.model && m !== settings.strongModel && m !== settings.freeModel);
+    if (extra.length) h += `<div class="pm-sep"></div><div class="mm-head">Quick models</div>` + extra.map((m) => item(m, modelLabel(m), m, !strongOn && cur === m)).join("");
+    h += `<div class="pm-sep"></div><button class="pm-item" data-pick="__more" type="button"><span class="pm-label">More models…<small>Add or change models in Settings</small></span></button>`;
+    $("model-menu").innerHTML = h;
+  }
+  function toggleModelMenu(force) {
+    const m = $("model-menu");
+    const open = force ?? m.classList.contains("hidden");
+    if (open) {
+      togglePlusMenu(false);
+      renderModelMenu();
+    }
+    m.classList.toggle("hidden", !open);
+  }
+  async function pickModel(id) {
+    toggleModelMenu(false);
+    if (id === "__more") {
+      openSettings();
+      const f = $("s-quickModels");
+      if (f) setTimeout(() => f.scrollIntoView({ block: "center" }), 50);
+      return;
+    }
+    if (id === "strong") {
+      $("strong").checked = true;
+      updateChips();
+      return;
+    }
+    $("strong").checked = false;
+    settings.pick = id;
+    updateChips();
+    await saveStore();
+  }
+  function wireModelMenu() {
+    $("pill-model").onclick = (e) => {
+      e.stopPropagation();
+      toggleModelMenu();
+    };
+    $("model-menu").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const b = e.target.closest("[data-pick]");
+      if (b) pickModel(b.dataset.pick);
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#model-menu") && !e.target.closest("#pill-model") && !e.target.closest("#pm-model")) toggleModelMenu(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") toggleModelMenu(false);
+    });
+  }
   function updateChips() {
     const c = chats[current];
-    const m = $("strong").checked && settings.strongModel ? settings.strongModel : settings.model;
-    $("chip-model").textContent = (m || "no model").split("/").pop();
-    $("chip-model").title = "Model: " + m + " (click to change)";
+    const m = currentModel();
+    $("chip-model").textContent = modelLabel(m);
+    $("chip-model").title = "Model: " + (m === "auto" ? `Auto (free for chat, ${settings.model} for tasks)` : m);
+    $("pill-model").querySelector("span").textContent = modelLabel(m);
+    $("pill-model").title = $("chip-model").title + " - tap to change";
+    $("pill-model").classList.toggle("hidden", !!($("strong").checked && settings.strongModel));
     const cost = c ? c.cost || 0 : 0;
     $("chip-cost").textContent = cost ? `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}` : "";
     $("chip-cost").title = c ? `This chat: ${c.tokens || 0} tokens, $${cost.toFixed(5)}` : "";
@@ -2480,7 +2587,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   }
   async function runChat(c) {
     stopSpeaking();
-    const model = $("strong").checked && settings.strongModel ? settings.strongModel : settings.model;
+    const model = currentModel();
     running = new AbortController();
     c.running = true;
     c.interrupted = false;
@@ -2522,7 +2629,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
           }
         }
       }, PLATFORM);
-      setStatus("Done");
+      const lastAi = [...c.messages].reverse().find((m) => m.role === "assistant");
+      setStatus(model === "auto" && lastAi && lastAi.model && /:free$|^openrouter\/free/.test(lastAi.model) ? "Done · answered free ($0)" : "Done");
       if (settings.speakReplies) {
         const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
         if (last) speak(last.content);
@@ -3287,7 +3395,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     });
   }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn"];
-  var FIELDS = ["theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
+  var FIELDS = ["theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
   function openSettings() {
     FIELDS.forEach((f) => {
       $("s-" + f).value = settings[f] ?? "";
@@ -4016,7 +4124,11 @@ Fix the code and call create_3d_model again.`;
     $("drawer-backdrop").onclick = closeHistory;
     wireVoiceMenu();
     $("btn-settings").onclick = openSettings;
-    $("chip-model").onclick = openSettings;
+    $("chip-model").onclick = (e) => {
+      e.stopPropagation();
+      toggleModelMenu(true);
+    };
+    wireModelMenu();
     $("strong").onchange = () => {
       if ($("strong").checked && !settings.strongModel) {
         $("strong").checked = false;

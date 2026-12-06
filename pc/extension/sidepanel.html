@@ -48,6 +48,7 @@
       <div class="composer-bar">
         <button id="btn-plus" class="attach plus" title="Add files, photos and more" type="button" aria-haspopup="menu"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
         <div class="grow pills">
+          <button id="pill-model" class="pill model" type="button" title="Choose model"><span></span><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
           <button id="pill-project" class="pill hidden" type="button" title="Project"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span></span></button>
           <button id="pill-strong" class="pill strong hidden" type="button" title="Strong model is on - tap to turn off"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Strong</span></button>
           <span id="chip-speak" class="hidden"></span>
@@ -55,6 +56,7 @@
         <button id="btn-mic" class="attach" title="Speak your message" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button id="btn-send" class="send" title="Send (Enter)" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
+      <div id="model-menu" class="popover plus-menu model-menu hidden" role="menu"></div>
       <div id="plus-menu" class="popover plus-menu hidden" role="menu">
         <button class="pm-item" id="btn-attach" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg><span class="pm-label">Add photos &amp; files</span></button>
         <button class="pm-item" id="pm-shot" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span class="pm-label">Screenshot<small>The tab you are looking at</small></span></button>
@@ -127,6 +129,9 @@
       <label>API key<input id="s-apiKey" class="field" type="password" placeholder="sk-or-v1-…" autocomplete="off"></label>
       <label>Main model<input id="s-model" class="field" list="model-list" placeholder="deepseek/deepseek-v4.1-flash"></label>
       <label>Strong model (⚡ button)<input id="s-strongModel" class="field" list="model-list" placeholder="pick a stronger model for big jobs"></label>
+      <label>Free model for "Auto" (plain chat costs $0; tasks still use the main model)<input id="s-freeModel" class="field" list="model-list" placeholder="openrouter/free (leave empty to turn off)"></label>
+      <p class="hint">Free models have daily limits and many log what you send. When it hits the limit or can't do the job, the main model answers instead.</p>
+      <label>Quick models (shown in the model picker, one per line)<textarea id="s-quickModels" class="field" rows="3" placeholder="qwen/qwen3.5-flash-02-23&#10;z-ai/glm-4.6"></textarea></label>
       <datalist id="model-list"></datalist>
       <div class="row">
         <button class="btn ghost" id="s-load-models">Load model list</button>
