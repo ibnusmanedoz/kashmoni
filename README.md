@@ -55,7 +55,7 @@ cd ~ && git clone https://github.com/ibnusmanedoz/kashmoni.git kashmoni
 4. **Or use the PC's helper over your hotspot:** on the PC, run `python3 kashmoni_helper.py --host 0.0.0.0`. In the app, set the address to `http://PC-IP:8765`. Find the PC's IP with `hostname -I`.
 
 ## Document previews
-\nDocuments the user attaches in the chat are saved to the workspace and get the same preview card, so you can open your own PDF/Word/Excel file in the reader. The AI is told to read attachments with the `preview_document` tool instead of writing a script.
+Documents the user attaches in the chat are saved to the workspace and get the same preview card, so you can open your own PDF/Word/Excel file in the reader. The AI is told to read attachments with the `preview_document` tool instead of writing a script.
 
 
 Attach a document — or let Kash Moni create one — and a **preview card** appears in the chat with an **👁 Open preview** button. Tapping it renders the document as a real, readable page (in the app's own browser on the phone, or a new tab on the PC):
