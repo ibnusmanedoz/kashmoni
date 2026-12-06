@@ -1868,6 +1868,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     searchProvider: "duckduckgo",
     searchKey: "",
     speakReplies: false,
+    readerVoice: "en-US-AvaMultilingualNeural",
     updateRepo: "ibnusmanedoz/kashmoni",
     projects: [],
     activeProject: "",
@@ -2362,9 +2363,76 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   function plainForSpeech(md) {
     return String(md || "").replace(/```[\s\S]*?```/g, " (code omitted) ").replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/https?:\/\/\S+/g, "link").replace(/[#*_>|~-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 4e3);
   }
-  function speak(md) {
-    const t = plainForSpeech(md);
-    if (!t) return;
+  var READER_VOICES = {
+    "en-US-AvaMultilingualNeural": "Ava (female)",
+    "en-US-AndrewMultilingualNeural": "Andrew (male)"
+  };
+  var speechAudio = [];
+  var speechSeq = 0;
+  function readerName() {
+    const v = settings.readerVoice || DEFAULTS.readerVoice;
+    return v === "system" ? "device voice" : READER_VOICES[v] || v;
+  }
+  function splitForSpeech(t) {
+    const sentences = String(t).split(/(?<=[.!?])\s+/);
+    const out = [];
+    let cur = "";
+    for (const s of sentences) {
+      if (cur && cur.length + s.length > 200) {
+        out.push(cur);
+        cur = s;
+      } else cur = cur ? cur + " " + s : s;
+    }
+    if (cur) out.push(cur);
+    return out.flatMap((s) => s.length > 260 ? s.match(/.{1,240}(?:\s|$)/g) || [s] : [s]).map((s) => s.trim()).filter(Boolean);
+  }
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function playAudioBytes(bytes, mime, seq2) {
+    return new Promise((resolve, reject) => {
+      if (seq2 !== speechSeq) return resolve();
+      const url = URL.createObjectURL(new Blob([bytes], { type: mime || "audio/mpeg" }));
+      const a = new Audio(url);
+      a._kmUrl = url;
+      speechAudio.push(a);
+      const done = () => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+        }
+        speechAudio = speechAudio.filter((x) => x !== a);
+        resolve();
+      };
+      a.onended = done;
+      a.onerror = () => {
+        done();
+        reject(new Error("audio playback failed"));
+      };
+      a.play().catch((e) => {
+        done();
+        reject(e);
+      });
+    });
+  }
+  async function speakEdge(t, voice) {
+    const seq2 = ++speechSeq;
+    const chunks = splitForSpeech(t);
+    let next = null;
+    for (let i = 0; i < chunks.length; i++) {
+      if (seq2 !== speechSeq) return;
+      const cur = next || helperCall("tts", { text: chunks[i], voice });
+      next = i + 1 < chunks.length ? helperCall("tts", { text: chunks[i + 1], voice }) : null;
+      const r = await cur;
+      if (seq2 !== speechSeq) return;
+      if (!r || !r.ok || !r.audio) throw new Error(r && r.error || "voice service unavailable");
+      await playAudioBytes(b64ToBytes(r.audio), r.mime, seq2);
+    }
+  }
+  function speakDevice(t) {
     if (PLATFORM.speak) {
       PLATFORM.speak(t);
       return;
@@ -2372,10 +2440,41 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (!window.speechSynthesis) return;
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(t);
-    u.lang = navigator.language || "en-US";
+    u.lang = "en-US";
     speechSynthesis.speak(u);
   }
+  async function speak(md) {
+    const t = plainForSpeech(md);
+    if (!t) return;
+    stopSpeaking();
+    const voice = settings.readerVoice || DEFAULTS.readerVoice;
+    if (voice !== "system" && settings.helperUrl && settings.helperToken) {
+      try {
+        await speakEdge(t, voice);
+        return;
+      } catch (e) {
+        const msg = e && e.message || "voice service unavailable";
+        console.warn("Edge read-aloud failed, using device voice:", msg);
+        setStatus(/edge-tts/i.test(msg) ? "Read-aloud: " + msg : "Read-aloud: helper off — using device voice");
+      }
+    }
+    speakDevice(t);
+  }
   function stopSpeaking() {
+    speechSeq++;
+    for (const a of speechAudio) {
+      try {
+        a.pause();
+      } catch {
+      }
+      if (a._kmUrl) {
+        try {
+          URL.revokeObjectURL(a._kmUrl);
+        } catch {
+        }
+      }
+    }
+    speechAudio = [];
     if (PLATFORM.stopSpeaking) PLATFORM.stopSpeaking();
     else if (window.speechSynthesis) speechSynthesis.cancel();
   }
@@ -2699,7 +2798,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     </div>`).join("") : '<div class="hint">No chats yet.</div>';
   }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn"];
-  var FIELDS = ["homeUrl", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
+  var FIELDS = ["homeUrl", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
   function openSettings() {
     FIELDS.forEach((f) => {
       $("s-" + f).value = settings[f] ?? "";
@@ -3089,8 +3188,10 @@ Fix the code and call create_3d_model again.`;
     throw new Error("unknown memory tool");
   }
   function updateSpeakChip() {
-    $("chip-speak").classList.toggle("on", !!settings.speakReplies);
-    $("chip-speak").textContent = settings.speakReplies ? "🔊 Voice on" : "🔇";
+    const chip = $("chip-speak");
+    chip.classList.toggle("on", !!settings.speakReplies);
+    chip.textContent = settings.speakReplies ? "🔊 Voice on" : "🔇";
+    chip.title = "Read replies aloud — reader: " + readerName();
   }
   function renderMemories() {
     const list = settings.memories || [];
@@ -3312,6 +3413,20 @@ Fix the code and call create_3d_model again.`;
       if (!settings.speakReplies) stopSpeaking();
       updateSpeakChip();
       await saveStore();
+    };
+    if ($("s-test-voice")) $("s-test-voice").onclick = async () => {
+      const voice = $("s-readerVoice").value || DEFAULTS.readerVoice;
+      const before = settings.readerVoice;
+      settings.readerVoice = voice;
+      $("s-test-voice").disabled = true;
+      try {
+        await speak("Hello, I am your reader. This is how I will sound when I read replies out loud.");
+      } catch (e) {
+        console.warn("Voice preview failed:", e && e.message);
+      } finally {
+        settings.readerVoice = before;
+        $("s-test-voice").disabled = false;
+      }
     };
     $("upd-check").onclick = () => checkUpdates(true);
     $("upd-install").onclick = installUpdate;

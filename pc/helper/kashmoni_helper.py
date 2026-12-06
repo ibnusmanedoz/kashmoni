@@ -25,6 +25,8 @@ import os
 import secrets
 import shutil
 import signal
+import base64
+import hashlib
 import subprocess
 import sys
 import threading
@@ -37,6 +39,13 @@ from urllib.parse import parse_qs, urlparse
 VERSION = "1.4.0"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
+TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
+TTS_DEFAULT_VOICE = "en-US-AvaMultilingualNeural"
+TTS_VOICES = {
+    "en-US-AvaMultilingualNeural": "Ava — female, US (natural)",
+    "en-US-AndrewMultilingualNeural": "Andrew — male, US (natural)",
+}
+TTS_MAX_CHARS = 3000                        # per request
 DEFAULT_WORKSPACE = Path.home() / "KashMoniProjects"
 MAX_OUTPUT = 20000          # characters of command output sent back to the AI
 MAX_READ = 200000           # max characters returned when reading a file
@@ -490,10 +499,80 @@ def act_update_rollback(d):
     return {"ok": True, "rolled_back_to": "previous helper"}
 
 
+# ------------------------------------------------------------------ read-aloud (Edge neural voices)
+def _synth_edge(text, voice):
+    """Return MP3 bytes from Microsoft Edge's neural TTS service."""
+    import asyncio
+
+    import edge_tts
+
+    async def run():
+        comm = edge_tts.Communicate(text, voice)
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                buf += chunk["data"]
+        return bytes(buf)
+
+    return asyncio.run(run())
+
+
+def _tidy_tts_cache(keep=400):
+    try:
+        files = sorted(TTS_CACHE.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
+        for old in files[:-keep]:
+            old.unlink()
+    except Exception:
+        pass
+
+
+def act_voices(d):
+    return {"ok": True, "default": TTS_DEFAULT_VOICE, "voices": TTS_VOICES}
+
+
+def act_tts(d):
+    """Synthesise speech with Edge voices. Returns base64 MP3 (cached on disk)."""
+    text = str(d.get("text") or "").strip()
+    voice = str(d.get("voice") or TTS_DEFAULT_VOICE).strip()
+    if not text:
+        return {"ok": False, "error": "no text to read"}
+    if voice not in TTS_VOICES:
+        voice = TTS_DEFAULT_VOICE
+    text = text[:TTS_MAX_CHARS]
+    try:
+        import edge_tts  # noqa: F401
+    except Exception:
+        return {"ok": False,
+                "error": "edge-tts is not installed here. On the helper machine run:  pip install edge-tts"}
+    TTS_CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha1((voice + "\n" + text).encode("utf-8")).hexdigest()
+    cache = TTS_CACHE / f"{key}.mp3"
+    was_cached = cache.exists()
+    if not was_cached:
+        try:
+            audio = _synth_edge(text, voice)
+        except Exception as e:
+            return {"ok": False, "error": f"Edge voice service failed: {e}"}
+        if not audio:
+            return {"ok": False, "error": "Edge voice service returned no audio"}
+        try:
+            cache.write_bytes(audio)
+            _tidy_tts_cache()
+        except Exception:
+            pass
+    try:
+        raw = cache.read_bytes()
+    except Exception as e:
+        return {"ok": False, "error": f"could not read cached audio: {e}"}
+    return {"ok": True, "voice": voice, "mime": "audio/mpeg", "cached": was_cached,
+            "audio": base64.b64encode(raw).decode("ascii")}
+
+
 ACTIONS = {
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
     "stop": act_stop, "procs": act_procs, "zip": act_zip, "upload": act_upload,
+    "tts": act_tts, "voices": act_voices,
     "update_check": act_update_check, "update_apply": act_update_apply, "update_rollback": act_update_rollback,
 }
 

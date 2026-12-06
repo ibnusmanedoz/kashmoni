@@ -54,6 +54,18 @@ cd ~ && git clone https://github.com/ibnusmanedoz/kashmoni.git kashmoni
    Paste the token it prints into ⚙ Settings → Workspace helper.
 4. **Or use the PC's helper over your hotspot:** on the PC, run `python3 kashmoni_helper.py --host 0.0.0.0`. In the app, set the address to `http://PC-IP:8765`. Find the PC's IP with `hostname -I`.
 
+## Read aloud
+
+Tap the 🔇 button in the chat header to make Kash Moni read its replies out loud. The voice is Microsoft Edge's *natural* neural voice (Ava — female, or Andrew — male); pick one in ⚙ Settings → **Read aloud** → **Reader voice** and tap **▶ Preview voice** to hear it first.
+
+The voices are made by the **workspace helper**, which needs the TTS engine installed once:
+
+```bash
+pip install edge-tts
+```
+
+`termux/setup.sh` installs it for you on the phone. If the helper is not running (or `edge-tts` is missing), read-aloud automatically falls back to the phone's built-in voice. Generated clips are cached in `~/.kashmoni/tts-cache`, so reading the same reply again is instant.
+
 ---
 
 ## Updating (no Claude needed)

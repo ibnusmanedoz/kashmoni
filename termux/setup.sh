@@ -4,6 +4,8 @@ set -e
 echo "== Installing Python, Node.js and Git (a few minutes) =="
 pkg update -y
 pkg install -y python nodejs git zip
+echo "== Installing the edge-tts voice engine (used for read-aloud) =="
+pip install -q --upgrade edge-tts || echo "  (could not install edge-tts - read-aloud will use the phone's own voice)"
 DIR="$HOME/kashmoni"
 mkdir -p "$DIR"
 SRC="$(cd "$(dirname "$0")" && pwd)/kashmoni_helper.py"

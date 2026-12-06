@@ -122,6 +122,17 @@
       <label>Image model<input id="s-imageModel" class="field" placeholder="google/gemini-3.1-flash-image"></label>
       <div class="hint">Used for "make an image…" requests. Others: x-ai/grok-imagine-image-2.0, openai/gpt-image-2, black-forest-labs/flux.2-pro</div>
 
+      <h3>Read aloud</h3>
+      <label>Reader voice
+        <select id="s-readerVoice" class="field">
+          <option value="en-US-AvaMultilingualNeural">Ava — female (US, natural)</option>
+          <option value="en-US-AndrewMultilingualNeural">Andrew — male (US, natural)</option>
+          <option value="system">Device voice (offline)</option>
+        </select>
+      </label>
+      <div class="row"><button class="btn ghost" type="button" id="s-test-voice">▶ Preview voice</button></div>
+      <div class="hint">Clean Edge neural voices, made by your workspace helper (needs: pip install edge-tts). If the helper is off it falls back to the device voice.</div>
+
       <h3>Workspace helper</h3>
       <div class="hint">Phone: run the helper in Termux (address http://127.0.0.1:8765).
 PC over hotspot: start it on the PC with  --host 0.0.0.0  and use http://PC-IP:8765</div>
