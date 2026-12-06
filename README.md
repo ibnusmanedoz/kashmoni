@@ -56,7 +56,7 @@ cd ~ && git clone https://github.com/ibnusmanedoz/kashmoni.git kashmoni
 
 ## Read aloud
 
-Tap the 🔇 button in the chat header to make Kash Moni read its replies out loud. The voice is Microsoft Edge's *natural* neural voice (Ava — female, or Andrew — male); pick one in ⚙ Settings → **Read aloud** → **Reader voice** and tap **▶ Preview voice** to hear it first.
+Tap the 🔇 button in the chat header to make Kash Moni read its replies out loud. Every message also has its own **🔊 Read** and **📋 Copy** buttons underneath it — including messages from earlier chats, so you can scroll back and have any old reply read out or copied without starting a new one. The voice is Microsoft Edge's *natural* neural voice (Ava — female, or Andrew — male); pick one in ⚙ Settings → **Read aloud** → **Reader voice** and tap **▶ Preview voice** to hear it first.
 
 The voices are made by the **workspace helper**, which needs the TTS engine installed once:
 

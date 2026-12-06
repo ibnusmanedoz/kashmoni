@@ -2044,7 +2044,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
 ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1);
       return `<details class="wstep ${st}" data-id="${x.id}" ${openSteps.has(x.id) ? "open" : ""}><summary><span class="mark">${st === "ok" ? "✓" : st === "err" ? "✗" : "•"}</span>${escapeHtml(stepLabel(x.name, x.args))}</summary><pre>${escapeHtml(body)}${x.result ? "\n\n── result ──\n" + escapeHtml(x.result.content) : ""}</pre></details>`;
     }).join("");
-    const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n)}</div>`).join("");
+    const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}${msgActions(n.i, "ai")}</div>`).join("");
     const imgs = group.images.map((u) => `<img src="${u}" alt="screenshot">`).join("");
     return `<details class="work ${live ? "live" : ""}" data-id="${group.id}" ${openSteps.has(group.id) ? "open" : ""}>
     <summary>${live ? '<span class="spin"></span>' : '<span class="tick">✓</span>'}<span class="wl">${escapeHtml(label)}</span><span class="wc">${live ? `${done}/${steps.length || 1}` : "details"}</span></summary>
@@ -2059,12 +2059,55 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     }
     return "";
   }
-  function userBubble(m) {
-    if (typeof m.content === "string") return `<div class="msg user">${escapeHtml(m.content)}</div>`;
+  function userBubble(m, i) {
+    const acts = msgActions(i, "user");
+    if (typeof m.content === "string") return `<div class="msg user">${escapeHtml(m.content)}${acts}</div>`;
     const text = m.display ?? m.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
     const imgs = m.content.filter((p) => p.type === "image_url").map((p) => `<img src="${p.image_url.url}" alt="">`).join("");
     const files = (m.attachments || []).filter((a) => a.kind !== "image").map((a) => `<span class="ufile">📎 ${escapeHtml(a.name)}</span>`).join("");
-    return `<div class="msg user">${escapeHtml(text)}${imgs ? `<div class="uimgs">${imgs}</div>` : ""}${files ? `<div class="ufiles">${files}</div>` : ""}</div>`;
+    return `<div class="msg user">${escapeHtml(text)}${imgs ? `<div class="uimgs">${imgs}</div>` : ""}${files ? `<div class="ufiles">${files}</div>` : ""}${acts}</div>`;
+  }
+  function messageText(m) {
+    if (!m) return "";
+    if (typeof m.content === "string") return m.content;
+    if (Array.isArray(m.content)) {
+      const t = m.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
+      return (m.display || t || "").trim();
+    }
+    return String(m.content || "");
+  }
+  function msgActions(i, kind) {
+    const read = kind === "ai" ? `<button class="mact" type="button" data-read="${i}">🔊 Read</button>` : "";
+    return `<div class="mact-row">${read}<button class="mact" type="button" data-copy="${i}">📋 Copy</button></div>`;
+  }
+  async function msgAction(btn) {
+    const c = chats[current];
+    const i = Number(btn.dataset.read ?? btn.dataset.copy);
+    const text = messageText(c && c.messages[i]);
+    if (!text) return;
+    if (btn.dataset.read !== void 0) {
+      if (btn.classList.contains("on")) {
+        stopSpeaking();
+        btn.classList.remove("on");
+        return;
+      }
+      document.querySelectorAll(".mact.on").forEach((b) => b.classList.remove("on"));
+      btn.classList.add("on");
+      try {
+        await speak(text);
+      } finally {
+        btn.classList.remove("on");
+      }
+      return;
+    }
+    await copyToClipboard(text);
+    const label = btn.textContent;
+    btn.textContent = "✓ Copied";
+    btn.classList.add("done");
+    setTimeout(() => {
+      btn.textContent = label;
+      btn.classList.remove("done");
+    }, 1400);
   }
   var renderQueued = false;
   function renderSoon() {
@@ -2108,20 +2151,20 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       const m = msgs[i];
       if (m.role === "user" && !m.auto) {
         flush(false);
-        html += userBubble(m);
+        html += userBubble(m, i);
       } else if (m.role === "user" && m.auto) {
         group = group || newGroup();
         for (const p of m.content || []) if (p.type === "image_url") group.images.push(p.image_url.url);
       } else if (m.role === "assistant" && m.tool_calls && m.tool_calls.length) {
         group = group || newGroup();
-        if (m.content && m.content.trim()) group.notes.push(m.content);
+        if (m.content && m.content.trim()) group.notes.push({ text: m.content, i });
         for (const call2 of m.tool_calls) {
           if (!group.id) group.id = "w-" + call2.id;
           group.steps.push({ id: call2.id, name: call2.function.name, args: parseArgs(call2), result: results[call2.id] });
         }
       } else if (m.role === "assistant") {
         flush(false);
-        if (m.content && m.content.trim()) html += `<div class="msg ai">${renderMarkdown(m.content)}</div>`;
+        if (m.content && m.content.trim()) html += `<div class="msg ai">${renderMarkdown(m.content)}${msgActions(i, "ai")}</div>`;
       } else if (m.role === "artifact") {
         group = group || newGroup();
         group.artifacts.push(m);
@@ -3599,6 +3642,11 @@ Fix the code and call create_3d_model again.`;
           c.messages.push({ role: "user", content: "Please continue where you left off." });
           runChat(c);
         }
+        return;
+      }
+      const rd = e.target.closest("[data-read]"), cp = e.target.closest("[data-copy]");
+      if (rd || cp) {
+        msgAction(rd || cp);
         return;
       }
       const s = e.target.closest("[data-s]");
