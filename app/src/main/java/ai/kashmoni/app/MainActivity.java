@@ -188,6 +188,8 @@ public class MainActivity extends Activity {
         cs.setAllowFileAccess(true);
         cs.setMediaPlaybackRequiresUserGesture(false);
         chatView.addJavascriptInterface(new Bridge(), "KMAndroid");
+        // keep the chat page running at full priority when the app is in the background
+        chatView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         chatView.setWebChromeClient(new WebChromeClient() {
             // 📎 attach button: open Android's file picker
             // 📷 camera button: when the input asks for capture, open the camera app
@@ -402,6 +404,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (recognizer != null) recognizer.destroy();
         if (tts != null) tts.shutdown();
+        KeepAliveService.stop(this);
         super.onDestroy();
     }
 
@@ -694,6 +697,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void cancel(String id) { cancelled.add(id); }
+
+        /** A task started/finished: keep the app alive in the background while it runs. */
+        @JavascriptInterface
+        public void taskBusy(boolean busy) {
+            if (busy) KeepAliveService.start(MainActivity.this);
+            else KeepAliveService.stop(MainActivity.this);
+        }
 
         @JavascriptInterface
         public int appBuild() {

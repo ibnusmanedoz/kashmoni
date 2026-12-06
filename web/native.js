@@ -98,6 +98,7 @@ export const native = {
     if (r.error) throw new Error(r.error);
     return r.path;
   },
+  taskBusy(on) { try { bridge().taskBusy(!!on); } catch { /* older app */ } },
   appBuild() { try { return Number(bridge().appBuild()) || 0; } catch { return 0; } },
   openExternal(url) { try { bridge().openExternal(String(url)); } catch { /* ignore */ } },
   async voiceInput() {

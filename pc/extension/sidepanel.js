@@ -42,7 +42,7 @@ const DEFAULTS = {
   reasoning: "default",
   helperUrl: "http://127.0.0.1:8765",
   helperToken: "",
-  confirmMode: "risky",
+  confirmMode: "never",
   maxSteps: 40,
   customInstructions: "",
   connections: [],
@@ -79,6 +79,8 @@ const openSteps = new Set();
 async function load() {
   const s = await chrome.storage.local.get(["km_settings", "km_chats", "km_current"]);
   settings = { ...DEFAULTS, ...(s.km_settings || {}) };
+  // v1.5: full permission is the default (the user asked for no prompts). Switch old installs once.
+  if (!settings.permV2) { settings.confirmMode = "never"; settings.permV2 = 1; setTimeout(() => saveStore(), 0); }
   chats = s.km_chats || {};
   current = s.km_current && chats[s.km_current] ? s.km_current : null;
 }
@@ -427,6 +429,7 @@ async function runChat(c) {
   c.running = true; c.interrupted = false; saveChats();
   render();
   $("btn-send").classList.add("stop"); $("btn-send").innerHTML = ICON.stop; $("btn-send").title = "Stop";
+  if (PLATFORM.busy) PLATFORM.busy(true);
   await checkHelper();
   let nextWarn = Number(settings.taskWarn) || 0;
   try {
@@ -458,6 +461,7 @@ async function runChat(c) {
     if (e.name === "AbortError") { c.messages.push({ role: "error", content: "Stopped." }); setStatus("Stopped"); }
     else { c.messages.push({ role: "error", content: e.message || String(e) }); setStatus("Error"); }
   } finally {
+    if (PLATFORM.busy) PLATFORM.busy(false);
     fixDangling(c);
     draft = null;
     running = null;

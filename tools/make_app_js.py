@@ -25,6 +25,7 @@ const PLATFORM = {
   http: native.http,
   stream: native.stream,
   appBuild: async () => native.appBuild(),
+  busy: (on) => native.taskBusy(on), // foreground service keeps the task alive when minimised
   openExternal: (url) => native.openExternal(url),
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
