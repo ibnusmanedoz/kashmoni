@@ -16,14 +16,14 @@
       </div>
     </div>
     <div class="top-actions">
-      <button class="icon" id="btn-browser" title="Built-in browser">🌐</button>
-      <button class="icon" id="btn-new" title="New chat">＋</button>
-      <button class="icon" id="btn-history" title="Chat history">☰</button>
-      <button class="icon" id="btn-settings" title="Settings">⚙</button>
+      <button class="icon" id="btn-browser" title="Built-in browser"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></button>
+      <button class="icon" id="btn-new" title="New chat"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>
+      <button class="icon" id="btn-history" title="Chat history"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></button>
+      <button class="icon" id="btn-settings" title="Settings"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg></button>
     </div>
   </header>
 
-  <div id="update-banner" class="update-banner hidden">⬆ A Kash Moni update is available. <button class="btn primary" data-upd-go="1" type="button">Install</button> <button class="icon" data-upd-x="1" type="button">✕</button></div>
+  <div id="update-banner" class="update-banner hidden"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17V7M7 12l5-5 5 5"/><path d="M5 21h14"/></svg><span>A new version of Kash Moni is ready.</span><button class="btn primary" data-upd-go="1" type="button">Install</button><button class="icon" data-upd-x="1" type="button" title="Later"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
   <main id="messages" class="messages"></main>
 
   <div id="confirm-bar" class="confirm hidden">
@@ -35,25 +35,29 @@
   </div>
 
   <footer class="composer">
-    <div class="chips">
-      <button id="chip-project" class="chip" title="Project" type="button">📁 General</button>
-      <button id="chip-model" class="chip" title="Model for this chat"></button>
-      <label class="chip toggle" title="Use your strong model for this message (for big or hard jobs)">
-        <input type="checkbox" id="strong"> ⚡ Strong
-      </label>
-      <span class="chip ghost" id="chip-helper" title="Workspace helper status">● Workspace</span>
-      <span class="chip ghost" id="chip-cost" title="Cost of this chat"></span>
-      <button class="chip" id="chip-speak" title="Read replies aloud" type="button">🔇</button>
-    </div>
-    <div id="attach-row" class="attach-row hidden"></div>
-    <div class="input-row">
-      <button id="btn-attach" class="attach" title="Attach images or files" type="button">📎</button>
-      <button id="btn-camera" class="attach" title="Take a photo" type="button">📷</button>
-      <button id="btn-mic" class="attach" title="Speak your message" type="button">🎤</button>
+    <div class="composer-box">
+      <div id="attach-row" class="attach-row hidden"></div>
+      <textarea id="input" rows="1" placeholder="Ask anything, or describe what to build…" enterkeyhint="send"></textarea>
       <input type="file" id="file-input" multiple hidden>
       <input type="file" id="camera-input" accept="image/*" capture="environment" hidden>
-      <textarea id="input" rows="1" placeholder="Ask, or say what to build…" enterkeyhint="send"></textarea>
-      <button id="btn-send" class="send" title="Send (Enter)">➤</button>
+      <div class="composer-bar">
+        <button id="btn-attach" class="attach" title="Attach images or files" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg></button>
+        <button id="btn-camera" class="attach" title="Take a photo" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+        <div class="grow chips">
+          <button id="chip-project" class="chip" title="Project" type="button">General</button>
+          <button id="chip-model" class="chip" title="Model for this chat" type="button"></button>
+          <label class="chip toggle" title="Use your strong model for this message (for big or hard jobs)">
+            <input type="checkbox" id="strong"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Strong</span>
+          </label>
+        </div>
+        <button class="chip" id="chip-speak" title="Read replies aloud" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg></button>
+        <button id="btn-mic" class="attach" title="Speak your message" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+        <button id="btn-send" class="send" title="Send (Enter)" type="button"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+      </div>
+    </div>
+    <div class="composer-meta">
+      <span class="chip ghost" id="chip-helper" title="Workspace helper status">Workspace</span>
+      <span class="chip ghost" id="chip-cost" title="Cost of this chat"></span>
     </div>
   </footer>
 
@@ -64,7 +68,7 @@
         <button class="btn ghost" id="v3d-reset" type="button">Reset view</button>
         <button class="btn ghost" id="v3d-png" type="button">PNG</button>
         <button class="btn primary" id="v3d-glb" type="button">GLB</button>
-        <button class="icon" data-close>✕</button>
+        <button class="icon" data-close title="Close"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
     </div>
     <div id="viewer-box" class="viewer-box"></div>
@@ -78,14 +82,14 @@
 
   <!-- Projects -->
   <section id="view-projects" class="overlay hidden">
-    <div class="overlay-head"><h2>Projects</h2><button class="icon" data-close>✕</button></div>
+    <div class="overlay-head"><h2>Projects</h2><button class="icon" data-close title="Close"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <div id="proj-list" class="history-list"></div>
     <div class="row" style="margin-top:10px"><button class="btn ghost" id="proj-manage" type="button">Manage projects…</button></div>
   </section>
 
   <!-- History -->
   <section id="view-history" class="overlay hidden">
-    <div class="overlay-head"><h2>Chats</h2><button class="icon" data-close>✕</button></div>
+    <div class="overlay-head"><h2>Chats</h2><button class="icon" data-close title="Close"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <input id="history-search" class="field" placeholder="Search chats…">
     <label class="hint" style="display:block;margin-top:6px"><input type="checkbox" id="history-all"> Show chats from all projects</label>
     <div id="history-list" class="history-list"></div>
@@ -93,8 +97,17 @@
 
   <!-- Settings -->
   <section id="view-settings" class="overlay hidden">
-    <div class="overlay-head"><h2>Settings</h2><button class="icon" data-close>✕</button></div>
+    <div class="overlay-head"><h2>Settings</h2><button class="icon" data-close title="Close"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <div class="form">
+      <h3>Appearance</h3>
+      <label>Theme
+        <select id="s-theme" class="field">
+          <option value="auto">Automatic (match my device)</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+      </label>
+
       <h3>OpenRouter</h3>
       <label>API key<input id="s-apiKey" class="field" type="password" placeholder="sk-or-v1-…" autocomplete="off"></label>
       <label>Main model<input id="s-model" class="field" list="model-list" placeholder="deepseek/deepseek-v4.1-flash"></label>
@@ -130,7 +143,7 @@
           <option value="system">Device voice (offline)</option>
         </select>
       </label>
-      <div class="row"><button class="btn ghost" type="button" id="s-test-voice">▶ Preview voice</button></div>
+      <div class="row"><button class="btn ghost" type="button" id="s-test-voice">Preview voice</button></div>
       <div class="hint">Clean Edge neural voices, made by your workspace helper (needs: pip install edge-tts). If the helper is off it falls back to the device voice.</div>
 
       <h3>Workspace helper</h3>

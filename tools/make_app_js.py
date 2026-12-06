@@ -55,8 +55,8 @@ rep('''const c = await (await fetch("https://openrouter.ai/api/v1/credits", { he
 rep('''const r = await fetch(url + "/info", { method: "POST", headers: { "X-KashMoni-Token": tok, "Content-Type": "application/json" }, body: "{}" });''', '''const r = await native.http(url + "/info", { method: "POST", headers: { "X-KashMoni-Token": tok, "Content-Type": "application/json" }, body: "{}", timeout: 5 });''')
 rep('''out.textContent = /fetch/i.test(e.message) ? "Can't reach the helper. Start it with:  python3 kashmoni_helper.py" : "Helper error: " + e.message;''', '''out.textContent = /fetch/i.test(e.message) ? "Can't reach the helper. In Termux run:  kashmoni" : "Helper error: " + e.message;''')
 rep('''<img src="icons/icon128.png" alt="">''', '''<img src="icon.png" alt="">''')
-rep('''<div>Your own AI agent. It can read and control your browser, debug sites and build apps.</div>''', '''<div>Your own AI agent. It controls the built-in browser 🌐, debugs sites and builds apps.</div>''')
-rep('''<button data-s="Look at the page I'm on and summarise it.">📄 Summarise this page</button>''', '''<button data-s="Look at the page open in the built-in browser and summarise it.">📄 Summarise the browser page</button>''')
+rep('''<div>Your own AI agent. It can read and control your browser, debug sites and build apps.</div>''', '''<div>Your own AI agent. It controls the built-in browser, debugs sites and builds apps.</div>''')
+rep('''<button data-s="Look at the page I'm on and summarise it."><b>Summarise this page</b><span>Key points in seconds</span></button>''', '''<button data-s="Look at the page open in the built-in browser and summarise it."><b>Summarise a page</b><span>Key points from the 🌐 browser</span></button>''')
 rep('''<button data-s="Debug the page I'm on: check the console errors''', '''<button data-s="Debug the page open in the built-in browser: check the console errors''')
 rep('''      navigator.clipboard.writeText(code).then(() => { copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200); });''',
     '''      copyText(code); copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200);''')
@@ -65,7 +65,7 @@ rep('''  customInstructions: "",
   connections: [],''', '''  customInstructions: "",
   connections: [],
   homeUrl: "https://www.google.com",''')
-rep('''const FIELDS = ["imageModel",''', '''const FIELDS = ["homeUrl", "imageModel",''')
+rep('''const FIELDS = ["theme", "imageModel",''', '''const FIELDS = ["theme", "homeUrl", "imageModel",''')
 rep('''function wire() {''', '''function copyText(t) {
   const ta = document.createElement("textarea");
   ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";

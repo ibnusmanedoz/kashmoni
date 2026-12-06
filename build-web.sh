@@ -11,6 +11,8 @@ cp pc/extension/js/agent.js pc/extension/js/tools.js pc/extension/js/markdown.js
 cp pc/extension/viewer.html pc/extension/viewer.bundle.js web/
 cp pc/helper/kashmoni_helper.py termux/kashmoni_helper.py
 python3 tools/make_app_js.py pc/extension/sidepanel.js
+# phone styles = shared styles + phone-only tweaks
+cat pc/extension/sidepanel.css web/app-phone.css > web/app.css
 OUT=app/src/main/assets/app
 npx --yes esbuild@0.24 web/app.js --bundle --format=iife --target=chrome80 --charset=utf8 --outfile="$OUT/app.bundle.js" --log-level=warning
 cp web/index.html web/app.css web/icon.png web/viewer.html web/viewer.bundle.js "$OUT/"

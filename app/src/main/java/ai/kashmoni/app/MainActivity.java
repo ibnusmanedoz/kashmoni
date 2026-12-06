@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
     private int pageProgress = 100;
     private boolean pageLoading = false;
 
-    private static final int BG = Color.parseColor("#0d1210");
+    private static final int BG = Color.parseColor("#0f1012");
     private static final int PANEL = Color.parseColor("#141b18");
     private static final int GREEN = Color.parseColor("#22c55e");
 
@@ -105,12 +105,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(PANEL);
-        getWindow().setNavigationBarColor(PANEL);
+        // Follow the phone's light/dark setting (the app UI does the same)
+        if (getActionBar() != null) getActionBar().hide();
+        boolean night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int barColor = night ? Color.parseColor("#0f1012") : Color.WHITE;
+        getWindow().setStatusBarColor(barColor);
+        getWindow().setNavigationBarColor(barColor);
+        if (!night) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(barColor);
 
         // ---------------- built-in browser (bottom layer, always laid out so screenshots work)
         browserBox = new LinearLayout(this);
@@ -162,7 +171,7 @@ public class MainActivity extends Activity {
 
         // ---------------- chat app (top layer)
         chatView = new WebView(this);
-        chatView.setBackgroundColor(BG);
+        chatView.setBackgroundColor(barColor);
         WebSettings cs = chatView.getSettings();
         cs.setJavaScriptEnabled(true);
         cs.setDomStorageEnabled(true);

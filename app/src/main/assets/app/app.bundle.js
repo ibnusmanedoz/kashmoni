@@ -1236,7 +1236,7 @@ ${p.instructions}` : ""}`;
 Your own source code is the GitHub repo ${repo}. You need the workspace helper and the GitHub connection ($GITHUB_TOKEN).
 1. In the workspace: if "kashmoni-src" is missing run: git clone https://x-access-token:$GITHUB_TOKEN@github.com/${repo}.git kashmoni-src - otherwise: git -C kashmoni-src pull
 2. Safety first: cd kashmoni-src && git tag backup-$(date +%Y%m%d-%H%M%S) && git push origin --tags
-3. Layout: pc/extension/ = the Brave extension and the SHARED code (sidepanel.js = UI, js/agent.js = brain/agent loop, js/tools.js = tools, sidepanel.html/.css). pc/helper/kashmoni_helper.py = workspace helper. web/ = Android UI (generated from pc/extension by build-web.sh; only web/tools-android.js, web/native.js, web/index.html, web/app.css are Android-specific). app/src/main/java/ai/kashmoni/app/MainActivity.java = Android native code. tools/make_app_js.py converts sidepanel.js for Android with exact string replacements - if you edit a line it matches, update it too.
+3. Layout: pc/extension/ = the Brave extension and the SHARED code (sidepanel.js = UI, js/agent.js = brain/agent loop, js/tools.js = tools, sidepanel.html/.css). pc/helper/kashmoni_helper.py = workspace helper. web/ = Android UI (generated from pc/extension by build-web.sh; only web/tools-android.js, web/native.js, web/index.html and web/app-phone.css are Android-specific - web/app.js and web/app.css are generated, never edit them). app/src/main/java/ai/kashmoni/app/MainActivity.java = Android native code. tools/make_app_js.py converts sidepanel.js for Android with exact string replacements - if you edit a line it matches, update it too.
 4. Make the smallest correct change with edit_file (never rewrite big files). Put shared features in pc/extension so both apps get them; mirror any sidepanel.html change in web/index.html.
 5. Check: node --check on changed .js files, python3 -m py_compile for the helper, then: bash build-web.sh (must succeed).
 6. git add -A && git commit -m "<clear message>" && git push. GitHub then builds the APK (about 8 minutes).
@@ -1845,6 +1845,25 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     stopSpeaking: () => native.stopSpeaking()
   };
   var $ = (id) => document.getElementById(id);
+  var ICON = {
+    "send": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+    "stop": '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg>',
+    "speaker": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+    "mute": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg>',
+    "copy": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+    "check": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+    "trash": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
+    "edit": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+    "file": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>',
+    "image": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>',
+    "cube": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>',
+    "clip": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>'
+  };
+  function applyTheme() {
+    const t = settings.theme || "auto";
+    if (t === "auto") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", t);
+  }
   var DEFAULTS = {
     apiKey: "",
     model: "deepseek/deepseek-v4.1-flash",
@@ -1870,6 +1889,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     speakReplies: false,
     readerVoice: "en-US-AvaMultilingualNeural",
     updateRepo: "ibnusmanedoz/kashmoni",
+    theme: "auto",
     projects: [],
     activeProject: "",
     usage: { days: {} }
@@ -1909,7 +1929,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     if (!settings.helperUrl || !settings.helperToken) {
       helperOk = false;
       chip.className = "chip ghost off";
-      chip.textContent = "○ Workspace off";
+      chip.textContent = "Workspace off";
       chip.title = "Set up the helper in Settings to build apps";
       return;
     }
@@ -1928,7 +1948,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       chip.title = "Helper not reachable. Start it in Termux with: kashmoni";
     }
     chip.className = "chip ghost " + (helperOk ? "on" : "off");
-    chip.textContent = helperOk ? "● Workspace" : "○ Workspace off";
+    chip.textContent = helperOk ? "Workspace connected" : "Workspace off";
   }
   var host = (u) => {
     try {
@@ -2052,10 +2072,10 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   }
   function artifactCard(a) {
     if (a.kind === "image") {
-      return `<div class="art-card"><img class="art-img" src="${a.url}" alt="" data-full="${a.id}"><div class="art-bar"><span title="${escapeHtml(a.prompt)}">🖼 ${escapeHtml(cut(a.prompt, 60))}</span><button data-dlimg="${a.id}" title="Download">⬇ Save</button></div></div>`;
+      return `<div class="art-card"><img class="art-img" src="${a.url}" alt="" data-full="${a.id}"><div class="art-bar"><span title="${escapeHtml(a.prompt)}">${escapeHtml(cut(a.prompt, 60))}</span><button data-dlimg="${a.id}" title="Download">⬇ Save</button></div></div>`;
     }
     if (a.kind === "3d") {
-      return `<div class="art-card"><img class="art-img" src="${a.snapshot || ""}" alt="" data-open3d="${a.id}"><div class="art-bar"><span>🧊 ${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
+      return `<div class="art-card"><img class="art-img" src="${a.snapshot || ""}" alt="" data-open3d="${a.id}"><div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
     }
     return "";
   }
@@ -2064,7 +2084,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (typeof m.content === "string") return `<div class="msg user">${escapeHtml(m.content)}${acts}</div>`;
     const text = m.display ?? m.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
     const imgs = m.content.filter((p) => p.type === "image_url").map((p) => `<img src="${p.image_url.url}" alt="">`).join("");
-    const files = (m.attachments || []).filter((a) => a.kind !== "image").map((a) => `<span class="ufile">📎 ${escapeHtml(a.name)}</span>`).join("");
+    const files = (m.attachments || []).filter((a) => a.kind !== "image").map((a) => `<span class="ufile">${escapeHtml(a.name)}</span>`).join("");
     return `<div class="msg user">${escapeHtml(text)}${imgs ? `<div class="uimgs">${imgs}</div>` : ""}${files ? `<div class="ufiles">${files}</div>` : ""}${acts}</div>`;
   }
   function messageText(m) {
@@ -2077,8 +2097,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     return String(m.content || "");
   }
   function msgActions(i, kind) {
-    const read = kind === "ai" ? `<button class="mact" type="button" data-read="${i}">🔊 Read</button>` : "";
-    return `<div class="mact-row">${read}<button class="mact" type="button" data-copy="${i}">📋 Copy</button></div>`;
+    const read = kind === "ai" ? `<button class="mact" type="button" data-read="${i}" title="Read aloud">${ICON.speaker}<span>Read</span></button>` : "";
+    return `<div class="mact-row">${read}<button class="mact" type="button" data-copy="${i}" title="Copy">${ICON.copy}<span>Copy</span></button></div>`;
   }
   async function msgAction(btn) {
     const c = chats[current];
@@ -2101,11 +2121,11 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       return;
     }
     await copyToClipboard(text);
-    const label = btn.textContent;
-    btn.textContent = "✓ Copied";
+    const label = btn.innerHTML;
+    btn.innerHTML = `${ICON.check}<span>Copied</span>`;
     btn.classList.add("done");
     setTimeout(() => {
-      btn.textContent = label;
+      btn.innerHTML = label;
       btn.classList.remove("done");
     }, 1400);
   }
@@ -2124,13 +2144,13 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     if (!c || !c.messages.length) {
       box.innerHTML = `<div class="welcome"><img src="icon.png" alt=""><h1>Kash Moni AI</h1>
-      <div>Your own AI agent. It controls the built-in browser 🌐, debugs sites and builds apps.</div>
-      ${settings.apiKey ? "" : '<p style="color:var(--gold)">Start by adding your OpenRouter key in ⚙ Settings.</p>'}
+      <div>Your own AI agent. It controls the built-in browser, debugs sites and builds apps.</div>
+      ${settings.apiKey ? "" : '<div class="key-note">Add your OpenRouter key in Settings to start</div>'}
       <div class="suggest">
-        <button data-s="Look at the page open in the built-in browser and summarise it.">📄 Summarise the browser page</button>
-        <button data-s="Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.">🐞 Debug this page</button>
-        <button data-s="Build me a simple budget tracker web app (HTML/CSS/JS, saves to localStorage). Test it, then give me the zip and run instructions.">📦 Build a small app</button>
-        <button data-s="Search the web for today's top tech news and give me 5 bullet points with links.">🔎 Search the web</button>
+        <button data-s="Look at the page open in the built-in browser and summarise it."><b>Summarise a page</b><span>Key points from the 🌐 browser</span></button>
+        <button data-s="Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it."><b>Debug this page</b><span>Console errors &amp; failed requests</span></button>
+        <button data-s="Build me a simple budget tracker web app (HTML/CSS/JS, saves to localStorage). Test it, then give me the zip and run instructions."><b>Build a small app</b><span>Tested, zipped, ready to run</span></button>
+        <button data-s="Search the web for today's top tech news and give me 5 bullet points with links."><b>Search the web</b><span>Today's top tech news</span></button>
       </div></div>`;
       updateChips();
       return;
@@ -2254,7 +2274,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     saveChats();
     render();
     $("btn-send").classList.add("stop");
-    $("btn-send").textContent = "■";
+    $("btn-send").innerHTML = ICON.stop;
     $("btn-send").title = "Stop";
     await checkHelper();
     let nextWarn = Number(settings.taskWarn) || 0;
@@ -2307,7 +2327,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       running = null;
       c.running = false;
       $("btn-send").classList.remove("stop");
-      $("btn-send").textContent = "➤";
+      $("btn-send").innerHTML = ICON.send;
       $("btn-send").title = "Send (Enter)";
       $("confirm-bar").classList.add("hidden");
       render();
@@ -2526,13 +2546,13 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   }
   function renderProjectChip() {
     const p = activeProject();
-    $("chip-project").textContent = "📁 " + (p ? p.name : "General");
+    $("chip-project").textContent = p ? p.name : "General";
   }
   function openProjects() {
     const list = settings.projects || [];
     $("proj-list").innerHTML = [{ id: "", name: "General", folder: "" }, ...list].map((p) => `
     <div class="h-item ${p.id === (settings.activeProject || "") ? "active" : ""}" data-proj="${p.id}">
-      <div class="t"><div>📁 ${escapeHtml(p.name)}</div><div class="d">${p.folder ? "workspace: " + escapeHtml(p.folder) : p.id ? "" : "chats without a project"}</div></div></div>`).join("");
+      <div class="t"><div>${escapeHtml(p.name)}</div><div class="d">${p.folder ? "workspace: " + escapeHtml(p.folder) : p.id ? "" : "chats without a project"}</div></div></div>`).join("");
     $("view-projects").classList.remove("hidden");
   }
   async function switchProject(id) {
@@ -2547,7 +2567,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   var editingProject = null;
   function renderProjectSettings() {
     const list = settings.projects || [];
-    $("pj-list").innerHTML = list.length ? list.map((p) => `<div class="conn"><div class="t"><div>📁 ${escapeHtml(p.name)}</div><div>${escapeHtml(p.folder || "")}</div></div><button data-pjedit="${p.id}">✏️</button><button data-pjdel="${p.id}">🗑</button></div>`).join("") : '<div class="hint">No projects yet. Projects keep their own chats, instructions and workspace folder.</div>';
+    $("pj-list").innerHTML = list.length ? list.map((p) => `<div class="conn"><div class="t"><div>${escapeHtml(p.name)}</div><div>${escapeHtml(p.folder || "")}</div></div><button data-pjedit="${p.id}" title="Edit">${ICON.edit}</button><button data-pjdel="${p.id}" title="Delete">${ICON.trash}</button></div>`).join("") : '<div class="hint">No projects yet. Projects keep their own chats, instructions and workspace folder.</div>';
   }
   function openProjectForm(p) {
     editingProject = p ? p.id : null;
@@ -2837,11 +2857,11 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     $("history-list").innerHTML = list.length ? list.map((c) => `
     <div class="h-item ${c.id === current ? "active" : ""}" data-id="${c.id}">
       <div class="t"><div>${escapeHtml(c.title)}</div><div class="d">${new Date(c.updated).toLocaleString()} · ${c.messages.filter((m) => m.role === "user" && !m.auto).length} msgs${c.cost ? ` · $${c.cost.toFixed(4)}` : ""}</div></div>
-      <button data-del="${c.id}" title="Delete">🗑</button>
+      <button data-del="${c.id}" title="Delete">${ICON.trash}</button>
     </div>`).join("") : '<div class="hint">No chats yet.</div>';
   }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn"];
-  var FIELDS = ["homeUrl", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
+  var FIELDS = ["theme", "homeUrl", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions"];
   function openSettings() {
     FIELDS.forEach((f) => {
       $("s-" + f).value = settings[f] ?? "";
@@ -2865,6 +2885,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     settings.maxSteps = Math.max(5, Math.min(200, parseInt(settings.maxSteps, 10) || 40));
     if (!settings.model) settings.model = DEFAULTS.model;
     settings.memoryOn = $("s-memoryOn").value !== "off";
+    applyTheme();
     for (const f of NUM_FIELDS) settings[f] = Math.max(0, Number(String(settings[f]).replace(/[^0-9.]/g, "")) || 0);
     if (!settings.compactAt) settings.compactAt = 6e4;
     await saveStore();
@@ -2998,7 +3019,7 @@ ${tools}`;
   function renderAttachments() {
     const row = $("attach-row");
     row.classList.toggle("hidden", !pendingFiles.length);
-    row.innerHTML = pendingFiles.map((f, i) => `<div class="att ${f.loading ? "loading" : ""}">${f.kind === "image" && f.dataUrl ? `<img src="${f.dataUrl}" alt="">` : `<span>${f.kind === "pdf" ? "📕" : f.kind === "text" ? "📄" : "📦"}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><button data-unattach="${i}" title="Remove">✕</button></div>`).join("");
+    row.innerHTML = pendingFiles.map((f, i) => `<div class="att ${f.loading ? "loading" : ""}">${f.kind === "image" && f.dataUrl ? `<img src="${f.dataUrl}" alt="">` : `<span class="att-ico">${ICON.file}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><button data-unattach="${i}" title="Remove">✕</button></div>`).join("");
   }
   async function buildUserMessage(text, files) {
     const parts = [{ type: "text", text: text || "(Please look at the attached file" + (files.length > 1 ? "s" : "") + ".)" }];
@@ -3233,12 +3254,12 @@ Fix the code and call create_3d_model again.`;
   function updateSpeakChip() {
     const chip = $("chip-speak");
     chip.classList.toggle("on", !!settings.speakReplies);
-    chip.textContent = settings.speakReplies ? "🔊 Voice on" : "🔇";
+    chip.innerHTML = settings.speakReplies ? ICON.speaker : ICON.mute;
     chip.title = "Read replies aloud — reader: " + readerName();
   }
   function renderMemories() {
     const list = settings.memories || [];
-    $("mem-list").innerHTML = list.length ? list.map((m) => `<div class="mem"><span>${escapeHtml(m.text)} <small>${m.id}</small></span><button data-mdel="${m.id}" title="Forget">🗑</button></div>`).join("") : '<div class="hint">Nothing remembered yet. Tell it "remember that…" or add one here.</div>';
+    $("mem-list").innerHTML = list.length ? list.map((m) => `<div class="mem"><span>${escapeHtml(m.text)} <small>${m.id}</small></span><button data-mdel="${m.id}" title="Forget">${ICON.trash}</button></div>`).join("") : '<div class="hint">Nothing remembered yet. Tell it "remember that…" or add one here.</div>';
   }
   function wireMemory() {
     $("mem-add").onclick = async () => {
@@ -3325,7 +3346,7 @@ Fix the code and call create_3d_model again.`;
     const list = settings.connections || [];
     $("conn-list").innerHTML = list.length ? list.map((c, i) => `
     <div class="conn"><div class="t"><div>${escapeHtml(c.name)}</div><div>${escapeHtml(c.baseUrl || "")}</div></div>
-      <button data-cedit="${i}" title="Edit">✏️</button><button data-cdel="${i}" title="Remove">🗑</button></div>`).join("") : '<div class="hint">No connections yet.</div>';
+      <button data-cedit="${i}" title="Edit">${ICON.edit}</button><button data-cdel="${i}" title="Remove">${ICON.trash}</button></div>`).join("") : '<div class="hint">No connections yet.</div>';
   }
   function openConnForm(c, idx) {
     editing = idx;
@@ -3683,6 +3704,7 @@ Fix the code and call create_3d_model again.`;
       return;
     }
     await load();
+    applyTheme();
     for (const c of Object.values(chats)) if (c.running) {
       c.running = false;
       c.interrupted = true;

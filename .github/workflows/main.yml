@@ -2,6 +2,8 @@ name: Build Kash Moni APK
 
 on:
   push:
+    branches: [main]      # only real changes - backup tags don't trigger a build
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 
 jobs:
