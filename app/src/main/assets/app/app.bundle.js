@@ -2655,6 +2655,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       $("confirm-bar").classList.add("hidden");
       render();
       saveChats();
+      refreshCredit(false);
     }
   }
   var dayKey = (d = /* @__PURE__ */ new Date()) => d.toISOString().slice(0, 10);
@@ -2695,6 +2696,48 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     $("usage-box").innerHTML = `<div class="usage-tot"><div><b>${money(today)}</b><span>today</span></div><div><b>${money(month)}</b><span>this month</span></div></div>
     ${last.length ? `<table class="usage"><tr><th>Day</th><th>Cost</th></tr>${last.map((k) => `<tr><td>${k}</td><td>$${days[k].total.toFixed(4)}</td></tr>`).join("")}</table>` : '<div class="hint">No spending recorded yet.</div>'}
     ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>Cost</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td></tr>`).join("")}</table>` : ""}`;
+  }
+  var CREDIT_URL = "https://openrouter.ai/api/v1/credits";
+  var creditBusy = false;
+  var creditTimer = null;
+  async function refreshCredit(showError) {
+    const el = $("pill-credit");
+    if (!el) return;
+    const key = (settings.apiKey || "").trim();
+    if (!key) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.classList.remove("hidden");
+    if (creditBusy) return;
+    creditBusy = true;
+    el.classList.add("loading");
+    try {
+      const res = await fetch(CREDIT_URL, { headers: { Authorization: `Bearer ${key}` } });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const d = (await res.json() || {}).data || {};
+      const used = Number(d.total_usage || 0), bought = Number(d.total_credits || 0);
+      const left = bought - used;
+      el.querySelector("span").textContent = "$" + left.toFixed(2);
+      el.classList.toggle("low", left < 1);
+      el.title = `OpenRouter credit: $${left.toFixed(2)} left (used $${used.toFixed(2)} of $${bought.toFixed(2)}) - tap to refresh`;
+    } catch (e) {
+      el.querySelector("span").textContent = "$?";
+      el.title = "Could not read the OpenRouter credit (" + (e.message || e) + ") - tap to try again";
+    } finally {
+      creditBusy = false;
+      el.classList.remove("loading");
+    }
+  }
+  function startCreditWatch() {
+    refreshCredit(false);
+    clearInterval(creditTimer);
+    creditTimer = setInterval(() => {
+      if (!document.hidden) refreshCredit(false);
+    }, 6e4);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshCredit(false);
+    });
   }
   var recog = null;
   var voiceOn = false;
@@ -4018,6 +4061,7 @@ Fix the code and call create_3d_model again.`;
     wireProjects();
     wireBackup();
     $("btn-mic").onclick = startVoice;
+    $("pill-credit").onclick = () => refreshCredit(true);
     $("chip-speak").onclick = async () => {
       settings.speakReplies = !settings.speakReplies;
       if (!settings.speakReplies) stopSpeaking();
@@ -4301,5 +4345,6 @@ Fix the code and call create_3d_model again.`;
     setInterval(() => {
       if (!running) checkHelper();
     }, 2e4);
+    startCreditWatch();
   })();
 })();
