@@ -583,7 +583,7 @@ async function runChat(c) {
     draft = null;
     running = null;
     c.running = false;
-    $("btn-send").classList.remove("stop"); $("btn-send").innerHTML = ICON.send; $("btn-send").title = "Send (Enter)";
+    $("btn-send").classList.remove("stop"); $("btn-send").innerHTML = ICON.send; $("btn-send").title = "Send";
     $("confirm-bar").classList.add("hidden");
     render(); saveChats();
   }
@@ -1658,8 +1658,9 @@ function wire() {
     if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
   });
   $("input").addEventListener("input", autosize);
+  // Enter makes a new line (it never sends) - send with the button, or Ctrl/Cmd+Enter.
   $("input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($("input").value); }
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); send($("input").value); }
   });
   $("btn-send").onclick = () => (running ? running.abort() : send($("input").value));
   const newChat = () => { if (running) return; current = null; render(); saveChats(); renderHistory(); if (!isDocked()) closeHistory(); $("input").focus(); };

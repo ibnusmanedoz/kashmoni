@@ -2651,7 +2651,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       c.running = false;
       $("btn-send").classList.remove("stop");
       $("btn-send").innerHTML = ICON.send;
-      $("btn-send").title = "Send (Enter)";
+      $("btn-send").title = "Send";
       $("confirm-bar").classList.add("hidden");
       render();
       saveChats();
@@ -4103,7 +4103,7 @@ Fix the code and call create_3d_model again.`;
     });
     $("input").addEventListener("input", autosize);
     $("input").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
         e.preventDefault();
         send($("input").value);
       }
