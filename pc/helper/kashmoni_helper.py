@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
@@ -153,6 +153,7 @@ PREVIEW_MAX_PAGES = 40          # PDF pages rendered as images
 PREVIEW_DPI = 110
 PREVIEW_KEEP = 40               # previews kept on disk
 PREVIEW_MAX_TEXT = 20000        # characters of extracted text given back to the AI
+PREVIEW_COPY_MAX = 400000       # characters of text embedded in the page for the Copy button
 
 PREVIEW_CSS = """
 :root{--bg:#0d1210;--panel:#141b18;--line:#26332d;--text:#e8efe9;--muted:#8fa39a;--green:#22c55e;--gold:#f5c542}
@@ -182,11 +183,88 @@ details{margin:16px 0;color:var(--muted)}
 summary{cursor:pointer}
 .wrap{overflow-x:auto}
 iframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:12px;background:#fff}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1b2420;border:1px solid var(--green);color:var(--text);border-radius:10px;padding:8px 14px;font-size:13px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.5);max-width:90vw;text-align:center}
+.cmodal{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:60;display:flex;flex-direction:column;gap:9px;padding:14px}
+.cmodal .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cmodal .bar b{flex:1;font-size:14px}
+.cmodal .hint{color:var(--muted);font-size:12.5px}
+.cmodal textarea{flex:1;width:100%;background:#0f1513;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;resize:none}
 """
 
 PREVIEW_JS = """
 function setZ(v){ var m=document.querySelector('main'); if(m) m.style.setProperty('--z', v); }
 document.querySelectorAll('[data-z]').forEach(function(b){ b.addEventListener('click', function(){ setZ(b.getAttribute('data-z')); }); });
+
+function toast(msg){ var t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.appendChild(t); setTimeout(function(){ t.remove(); }, 2800); }
+
+function copyEmbedded(){ var el=document.getElementById('doctext'); return el ? (el.textContent||'').trim() : ''; }
+
+function copyTextFromDom(){
+  var m=document.querySelector('main'); if(!m) return '';
+  var c=m.cloneNode(true);
+  c.querySelectorAll('[data-nocopy]').forEach(function(n){ n.remove(); });
+  return (c.innerText||c.textContent||'').trim();
+}
+
+function copyLegacy(t){
+  try{
+    var a=document.createElement('textarea');
+    a.value=t; a.setAttribute('readonly','');
+    a.style.position='fixed'; a.style.top='-1000px'; a.style.opacity='0';
+    document.body.appendChild(a); a.focus(); a.select();
+    if(a.setSelectionRange) a.setSelectionRange(0, t.length);
+    var r=document.execCommand('copy'); a.remove(); return !!r;
+  }catch(e){ return false; }
+}
+
+function copyWrite(t){
+  return new Promise(function(resolve){
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(t).then(function(){ resolve(true); }, function(){ resolve(copyLegacy(t)); });
+    } else { resolve(copyLegacy(t)); }
+  });
+}
+
+function copyFullText(){
+  if(!HAS_TXT) return Promise.resolve('');
+  return fetch('doc.txt', {cache:'no-store'}).then(function(r){ return r.ok ? r.text() : ''; }).catch(function(){ return ''; });
+}
+
+function copyPanel(t){
+  var old=document.getElementById('cmodal'); if(old) old.remove();
+  var m=document.createElement('div'); m.className='cmodal'; m.id='cmodal';
+  m.innerHTML='<div class="bar"><b>Copy all text (' + t.length.toLocaleString() + ' characters)</b>'
+    + '<button id="mcp">📋 Copy</button><button id="mcl">✕ Close</button></div>'
+    + '<div class="hint">This browser blocks copying by itself, so the text is selected for you: long-press it and choose Copy, or tap 📋 Copy above.</div>'
+    + '<textarea readonly spellcheck="false"></textarea>';
+  document.body.appendChild(m);
+  var ta=m.querySelector('textarea'); ta.value=t;
+  try{ ta.focus(); ta.select(); if(ta.setSelectionRange) ta.setSelectionRange(0, t.length); }catch(e){}
+  ta.addEventListener('click', function(){ try{ ta.select(); }catch(e){} });
+  m.querySelector('#mcl').addEventListener('click', function(){ m.remove(); });
+  m.querySelector('#mcp').addEventListener('click', function(){
+    var ok=false;
+    try{ ta.focus(); ta.select(); ok=document.execCommand('copy'); }catch(e){ ok=false; }
+    if(!ok) ok=copyLegacy(t);
+    toast(ok ? ('Copied ' + t.length.toLocaleString() + ' characters') : 'Text is selected - long-press it and choose Copy');
+  });
+  return m;
+}
+
+function copyAll(btn){
+  var label=btn.getAttribute('data-label')||btn.textContent;
+  btn.setAttribute('data-label', label);
+  btn.textContent='Copying...';
+  copyFullText().then(function(full){
+    var t=(full||'').trim() || copyEmbedded() || copyTextFromDom();
+    if(!t){ btn.textContent=label; toast('Nothing to copy from this file'); return; }
+    copyWrite(t).then(function(ok){
+      btn.textContent=label;
+      if(ok){ toast('Copied ' + t.length.toLocaleString() + ' characters'); }
+      else { copyPanel(t); }
+    });
+  });
+}
 """
 
 
@@ -551,6 +629,7 @@ def build_preview(p: Path, force=False) -> dict:
 
     size = p.stat().st_size
     body, text, note, extra, total_pages = "", "", "", "", 0
+    full_txt = False
 
     if kind == "pdf":
         pdftoppm, pdftotext, pdfinfo = _tool("pdftoppm"), _tool("pdftotext"), _tool("pdfinfo")
@@ -585,6 +664,12 @@ def build_preview(p: Path, force=False) -> dict:
                     text = r.stdout or ""
                 except Exception:
                     text = ""
+                try:  # whole-document text, used by the Copy button
+                    r2 = subprocess.run([pdftotext, "-q", str(p), str(out / "doc.txt")],
+                                        capture_output=True, text=True, timeout=300)
+                    full_txt = r2.returncode == 0 and (out / "doc.txt").exists()
+                except Exception:
+                    full_txt = False
     elif kind == "docx":
         try:
             body, text = _docx_html(p)
@@ -648,6 +733,10 @@ def build_preview(p: Path, force=False) -> dict:
     elif kind == "html":
         shutil.copy2(p, out / "doc.html")
         extra = f'<iframe src="doc.html" sandbox="allow-same-origin"></iframe>'
+        try:
+            text = _read_text(p)
+        except Exception:
+            text = ""
     elif kind == "zip":
         rows = []
         with zipfile.ZipFile(p) as z:
@@ -666,6 +755,7 @@ def build_preview(p: Path, force=False) -> dict:
             + (f" · {total_pages} pages" if total_pages else (f" · {len(list(out.glob('p*.png')))} pages" if kind == "pdf" else ""))
             + '</div><div class="acts">'
             + ("" if kind != "pdf" else '<button data-z="100%">Fit</button><button data-z="160%">Zoom</button><button data-z="240%">Zoom +</button>')
+            + '<button id="cpbtn" data-copy onclick="copyAll(this)" title="Copy all the text in this file">📋 Copy</button>'
             + '<a href="__download">⬇ Download</a>'
             + '<button onclick="window.print()">🖨 Print</button>'
             + "</div></header>")
@@ -673,10 +763,12 @@ def build_preview(p: Path, force=False) -> dict:
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{_esc(p.name)} - preview</title><style>{PREVIEW_CSS}</style></head><body>"
             + head + "<main>"
-            + (f'<div class="note">{note}</div>' if note else "")
+            + (f'<div class="note" data-nocopy>{note}</div>' if note else "")
             + body + extra
-            + (f'<details><summary>📄 Extracted text ({len(payload)} characters)</summary><pre>{_esc(payload[:60000])}</pre></details>' if payload and kind not in ("text", "json") else "")
-            + "</main><script>" + PREVIEW_JS + "</script></body></html>")
+            + (f'<details data-nocopy><summary>📄 Extracted text ({len(payload)} characters)</summary><pre>{_esc(payload[:60000])}</pre></details>' if payload and kind not in ("text", "json") else "")
+            + (f'<pre id="doctext" hidden>{_esc(payload[:PREVIEW_COPY_MAX])}</pre>' if payload else "")
+            + "</main><script>var HAS_TXT=" + ("true" if full_txt else "false") + ";"
+            + PREVIEW_JS + "</script></body></html>")
     index.write_text(page, encoding="utf-8")
 
     info = {"slug": slug, "kind": kind, "title": p.name, "size": size, "pages": total_pages,
