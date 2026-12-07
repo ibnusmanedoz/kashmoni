@@ -39,6 +39,7 @@ Never read a whole big file.
 ## Change log (newest first)
 - Model picker (`#pill-model`, `#model-menu`; `currentModel`/`renderModelMenu`/`pickModel` in sidepanel.js; choice saved as `settings.pick`). "Auto" = `tryFree` in agent.js: the free model (`settings.freeModel`, default openrouter/free) answers plain chat; if it calls a tool, only promises to act, fails or hits its limit (30-min cooldown), the main model takes over. Quick models list: `settings.quickModels`.
 - Retry button after Stop/errors (`data-retry` in `render()` + handler in `wire()`); this CODEMAP.
+- Live OpenRouter credit pill in the header (`#pill-credit` + `refreshCredit`/`startCreditWatch` in sidepanel.js, `.pill.credit` in sidepanel.css): shows the balance left, refreshes every 60 s, after each reply and on tap; hidden when no API key.
 - Enter in the composer makes a new line (never sends) in both apps: `$("input").keydown` in `wire()` only sends on Ctrl/Cmd+Enter; `enterkeyhint="enter"` in web/index.html; send button titles say just "Send".
 - Preview pages have a 📋 Copy button (`copyAll`/`copyEmbedded`/`copyTextFromDom`/`copyWrite` in `PREVIEW_JS`, `.toast` in `PREVIEW_CSS`, hidden `#doctext` + `doc.txt` for PDFs): copies the whole extracted text, falls back to the visible text. helper 1.4.7.
 - Document previews (made by Kash Moni itself): `preview_document` tool in tools.js, `openDocument()` + `[data-preview]` cards in sidepanel.js, helper 1.4.6 converts RTF/ODS/ODP/old Office files.
