@@ -70,7 +70,7 @@ rep('''  customInstructions: "",
   connections: [],''', '''  customInstructions: "",
   connections: [],
   homeUrl: "https://www.google.com",''')
-rep('''const FIELDS = ["theme", "whisperModel",''', '''const FIELDS = ["theme", "homeUrl", "whisperModel",''')
+rep('''const FIELDS = ["comparePrices", "theme", "whisperModel",''', '''const FIELDS = ["comparePrices", "theme", "homeUrl", "whisperModel",''')
 rep('''function wire() {''', '''function copyText(t) {
   const ta = document.createElement("textarea");
   ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";

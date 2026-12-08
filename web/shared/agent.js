@@ -300,13 +300,19 @@ async function maybeCompact(chat, settings, model, platform, signal, hooks, forc
   const limit = Number(settings.compactAt) || 60000;
   const from = chat.summary ? chat.summary.upto : 0;
   if (!force && estimateTokens(chat.messages.slice(from)) < limit) return null;
-  // cut at a user message, keeping roughly the last 10 messages untouched
+  // Cut at a user message, keeping roughly the last 10 messages untouched.
+  // In a short chat (or one whose tail is all tool calls) the old fixed "last 10"
+  // window started at index 0 or below, so no cut was ever found and Compact
+  // silently did nothing. Keep the last 2 messages instead, and if there is still
+  // no user message to cut at, cut just before the kept tail.
+  const keep = Math.min(10, Math.max(2, chat.messages.length - 2));
   let cut = -1;
-  for (let i = chat.messages.length - 10; i > from; i--) {
+  for (let i = chat.messages.length - keep; i > from; i--) {
     const m = chat.messages[i];
     if (m && m.role === "user" && !m.auto) { cut = i; break; }
   }
-  if (cut <= from) return null;
+  if (cut <= from) cut = chat.messages.length - keep;
+  if (cut <= from || cut >= chat.messages.length) return null;
   hooks.onStatus("Summarising earlier conversation…");
   const lines = [];
   for (const m of chat.messages.slice(from, cut)) {
@@ -321,7 +327,7 @@ async function maybeCompact(chat, settings, model, platform, signal, hooks, forc
     { role: "system", content: "Summarise this conversation between a user and their AI agent so the agent can continue the work. Keep: the user's goals and preferences, decisions made, files/folders/URLs/commands that matter, what was built or changed, current state, open problems and next steps. Be specific and compact (max ~600 words). Plain text." },
     { role: "user", content: prompt },
   ], [], signal, platform, null);
-  if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model);
+  if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model, res.usage);
   if (res.content) chat.summary = { text: res.content.trim(), upto: cut };
   return chat.summary || null;
 }
@@ -368,11 +374,17 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
     ...CREATIVE_TOOLS];
   const maxSteps = Number(settings.maxSteps) || 40;
   let taskCost = 0;
-  const addCost = (c, m) => { c = Number(c) || 0; if (!c) return; taskCost += c; chat.cost = (chat.cost || 0) + c; if (hooks.onCost) hooks.onCost(c, m); };
+  const addCost = (c, m, u) => {
+    c = Number(c) || 0;
+    const used = u && ((Number(u.prompt_tokens) || 0) + (Number(u.completion_tokens) || 0));
+    if (!c && !used) return;                     // nothing to record at all
+    taskCost += c; chat.cost = (chat.cost || 0) + c;
+    if (hooks.onCost) hooks.onCost(c, m, u);     // free calls still report their tokens
+  };
   for (let step = 0; step < maxSteps; step++) {
     if (signal.aborted) throw new DOMException("Stopped", "AbortError");
     if (hooks.beforeStep) await hooks.beforeStep(taskCost);
-    try { await maybeCompact(chat, settings, model, platform, signal, { ...hooks, onCost: (c, m) => addCost(c, m) }); } catch (e) { if (e.name === "AbortError") throw e; }
+    try { await maybeCompact(chat, settings, model, platform, signal, { ...hooks, onCost: (c, m, u) => addCost(c, m, u) }); } catch (e) { if (e.name === "AbortError") throw e; }
     hooks.onStatus(step === 0 ? "Thinking…" : `Working… (step ${step + 1})`);
     const messages = [{ role: "system", content: systemPrompt(settings, helperOk, platform) }, ...prepareMessages(chat.messages, chat.summary)];
     let msg = auto && step === 0 ? await tryFree(settings, messages, tools, signal, platform, hooks.onStream) : null;
@@ -381,7 +393,7 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
       msg = await callModel(settings, model, messages, tools, signal, platform, hooks.onStream);
     }
     const u = msg.usage || {};
-    addCost(u.cost, msg.model || model);
+    addCost(u.cost, msg.model || model, u);
     chat.tokens = (chat.tokens || 0) + (Number(u.total_tokens) || 0);
     const saved = { role: "assistant", content: msg.content || "", model: msg.model || model };
     if (msg.tool_calls.length) saved.tool_calls = msg.tool_calls;

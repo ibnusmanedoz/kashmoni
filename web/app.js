@@ -58,6 +58,8 @@ const DEFAULTS = {
   reasoning: "default",
   effortMap: {},   // thinking effort remembered per model (composer pill)
   ngnRate: 1400,   // ₦ per $1, for the per-chat cost chip
+  // "what this month would have cost elsewhere" - edit the list in Settings > Spending
+  comparePrices: "Claude Opus 5.5 | 4 | 20\nClaude Sonnet 5.5 | 2 | 10\nGPT-5 | 1.25 | 10",
   helperUrl: "http://127.0.0.1:8765",
   helperToken: "",
   confirmMode: "never",
@@ -588,7 +590,7 @@ async function send(text) {
 async function compactCurrentChat() {
   const c = chats[current];
   if (running) return;
-  if (!c || (c.messages || []).length < 4) { setStatus("Nothing to compact yet — this chat is still short."); return; }
+  if (!c || (c.messages || []).length < 4) { setStatus("Compact needs at least 4 messages in this chat."); return; }
   if (!settings.apiKey) { openSettings(); $("s-key-result").textContent = "Add your OpenRouter key first."; return; }
   const el = $("btn-compact");
   const m = currentModel();
@@ -599,12 +601,12 @@ async function compactCurrentChat() {
     await checkHelper();
     const sum = await compactChat(c, settings, useModel || settings.model, helperOk, undefined, {
       onStatus: setStatus,
-      onCost: (a, mm) => { recordCost(a, mm); c.calls = (c.calls || 0) + 1; },
+      onCost: (a, mm, u) => { recordCost(a, mm, u); c.calls = (c.calls || 0) + 1; },
     });
-    setStatus(sum ? `Compacted: ${sum.text.length} chars kept, older turns dropped` : "Nothing to compact yet — this chat is still short.");
+    setStatus(sum ? `Compacted: ${sum.text.length} chars kept, older turns dropped` : "Nothing to compact — every message is still inside the last few turns.");
     render(); saveChats(); updateChips();
   } catch (e) {
-    setStatus("Compact failed: " + (e.message || e));
+    setStatus("Compact failed on " + (useModel || settings.model) + ": " + (e.message || e));
   } finally {
     if (el) el.classList.remove("busy");
   }
@@ -628,7 +630,7 @@ async function runChat(c) {
       onStream: (acc) => { draft = acc; if (acc.content) setStatus("Writing…"); renderSoon(); },
       onStreamEnd: () => { draft = null; },
       localTool,
-      onCost: (a, m) => { recordCost(a, m); c.calls = (c.calls || 0) + 1; updateChips(); },
+      onCost: (a, m, u) => { recordCost(a, m, u); c.calls = (c.calls || 0) + 1; updateChips(); },
       beforeStep: async (taskCost) => {
         const { today, month } = spendTotals();
         if (settings.dailyBudget > 0 && today >= settings.dailyBudget) throw new Error(`Daily budget of $${settings.dailyBudget} reached (${moneyBoth(today)} spent today). Raise it in Settings → Spending.`);
@@ -669,12 +671,31 @@ const money = (x) => "$" + (x < 0.01 ? x.toFixed(4) : x < 1 ? x.toFixed(3) : x.t
 const ngnRate = () => Number(settings.ngnRate) || 1400;
 const naira = (x) => { const v = (Number(x) || 0) * ngnRate(); return v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString("en-NG"); };
 const moneyBoth = (x) => `${money(x)} = \u20a6${naira(x)}`;
-function recordCost(amount, model) {
+const toks = (n) => { n = Number(n) || 0; return n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(n); };
+// List prices, one per line: "Name | $ per 1M in | $ per 1M out". User-editable.
+function comparePrices() {
+  const rows = [];
+  for (const line of String(settings.comparePrices || DEFAULTS.comparePrices).split("\n")) {
+    const p = line.split("|").map((x) => x.trim());
+    if (p.length < 3 || !p[0]) continue;
+    const pin = parseFloat(p[1]), pout = parseFloat(p[2]);
+    if (!isFinite(pin) || !isFinite(pout)) continue;
+    rows.push({ name: p[0], in: pin, out: pout });
+  }
+  return rows;
+}
+const priceOf = (row, tin, tout) => (tin / 1e6) * row.in + (tout / 1e6) * row.out;
+function recordCost(amount, model, usage) {
   amount = Number(amount) || 0;
-  if (!amount) return;
+  const u = usage || {};
+  const inTok = Number(u.prompt_tokens) || 0, outTok = Number(u.completion_tokens) || 0;
+  if (!amount && !inTok && !outTok) return;
   settings.usage = settings.usage || { days: {} };
-  const d = (settings.usage.days[dayKey()] = settings.usage.days[dayKey()] || { total: 0, models: {} });
+  const d = (settings.usage.days[dayKey()] = settings.usage.days[dayKey()] || { total: 0, models: {}, in: 0, out: 0, calls: 0 });
   d.total += amount;
+  d.in = (Number(d.in) || 0) + inTok;
+  d.out = (Number(d.out) || 0) + outTok;
+  d.calls = (Number(d.calls) || 0) + 1;
   const m = String(model || "other").split("/").pop();
   d.models[m] = (d.models[m] || 0) + amount;
   // keep ~13 months
@@ -685,15 +706,30 @@ function recordCost(amount, model) {
 function spendTotals() {
   const days = (settings.usage && settings.usage.days) || {};
   const t = dayKey(), m = t.slice(0, 7);
-  let today = 0, month = 0;
-  for (const [k, v] of Object.entries(days)) { if (k === t) today += v.total; if (k.startsWith(m)) month += v.total; }
-  return { today, month };
+  let today = 0, month = 0, todayIn = 0, todayOut = 0, monthIn = 0, monthOut = 0, monthCalls = 0;
+  for (const [k, v] of Object.entries(days)) {
+    const vin = Number(v.in) || 0, vout = Number(v.out) || 0;
+    if (k === t) { today += v.total; todayIn += vin; todayOut += vout; }
+    if (k.startsWith(m)) { month += v.total; monthIn += vin; monthOut += vout; monthCalls += Number(v.calls) || 0; }
+  }
+  return { today, month, todayIn, todayOut, monthIn, monthOut, monthCalls };
 }
 let storeTimer = null;
 function saveStoreSoon() { clearTimeout(storeTimer); storeTimer = setTimeout(() => saveStore(), 800); }
+/** Tokens used this month vs what the same tokens would cost on other vendors' list prices. */
+function cmpHtml(tin, tout, paid, calls) {
+  const rows = comparePrices();
+  if (!tin && !tout) return '<div class="hint">Tokens start counting from this update, so this month\u2019s comparison fills in as you work.</div>';
+  const body = rows.length ? `<table class="usage"><tr><th>If you had used</th><th>$</th><th>₦</th></tr>${rows.map((r) => {
+    const v = priceOf(r, tin, tout);
+    return `<tr><td>${escapeHtml(r.name)}</td><td>$${v.toFixed(2)}</td><td class="ngn">₦${naira(v)}</td></tr>`;
+  }).join("")}</table>` : "";
+  const first = rows.length ? priceOf(rows[0], tin, tout) : 0;
+  return `<div class="hint">This month: <b>${toks(tin)}</b> in + <b>${toks(tout)}</b> out tokens over ${calls} call${calls === 1 ? "" : "s"} \u2014 you paid <b>${moneyBoth(paid)}</b>${first ? `; ${escapeHtml(rows[0].name)} would have been ${moneyBoth(first)}` : ""}.</div>${body}`;
+}
 function renderUsage() {
   const days = (settings.usage && settings.usage.days) || {};
-  const { today, month } = spendTotals();
+  const { today, month, monthIn, monthOut, monthCalls } = spendTotals();
   const last = Object.keys(days).sort().reverse().slice(0, 14);
   const models = {};
   for (const [k, v] of Object.entries(days)) if (k.startsWith(dayKey().slice(0, 7))) for (const [mm, c] of Object.entries(v.models || {})) models[mm] = (models[mm] || 0) + c;
@@ -701,7 +737,8 @@ function renderUsage() {
   $("usage-box").innerHTML = `<div class="usage-tot"><div><b>${money(today)}</b><span>₦${naira(today)} · today</span></div><div><b>${money(month)}</b><span>₦${naira(month)} · this month</span></div></div>
     <div class="hint">At ₦${ngnRate()}/$1 (change it below).</div>
     ${last.length ? `<table class="usage"><tr><th>Day</th><th>$</th><th>₦</th></tr>${last.map((k) => `<tr><td>${k}</td><td>$${days[k].total.toFixed(4)}</td>${ncol(days[k].total)}</tr>`).join("")}</table>` : '<div class="hint">No spending recorded yet.</div>'}
-    ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>$</th><th>₦</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td>${ncol(v)}</tr>`).join("")}</table>` : ""}`;
+    ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>$</th><th>₦</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td>${ncol(v)}</tr>`).join("")}</table>` : ""}
+    ${cmpHtml(monthIn, monthOut, month, monthCalls)}`;
 }
 
 // ------------------------------------------------------------------ OpenRouter credit
@@ -1292,7 +1329,7 @@ function wireVoiceMenu() {
 
 // ------------------------------------------------------------------ settings
 const NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
-const FIELDS = ["theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
+const FIELDS = ["comparePrices", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
 function openSettings() {
   FIELDS.forEach((f) => { $("s-" + f).value = settings[f] ?? ""; });
   renderConnections();

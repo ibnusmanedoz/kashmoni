@@ -1317,15 +1317,17 @@ If the user says the update broke something: git revert HEAD (or reset to the ba
     const limit = Number(settings2.compactAt) || 6e4;
     const from = chat2.summary ? chat2.summary.upto : 0;
     if (!force && estimateTokens(chat2.messages.slice(from)) < limit) return null;
+    const keep = Math.min(10, Math.max(2, chat2.messages.length - 2));
     let cut2 = -1;
-    for (let i = chat2.messages.length - 10; i > from; i--) {
+    for (let i = chat2.messages.length - keep; i > from; i--) {
       const m = chat2.messages[i];
       if (m && m.role === "user" && !m.auto) {
         cut2 = i;
         break;
       }
     }
-    if (cut2 <= from) return null;
+    if (cut2 <= from) cut2 = chat2.messages.length - keep;
+    if (cut2 <= from || cut2 >= chat2.messages.length) return null;
     hooks.onStatus("Summarising earlier conversation…");
     const lines = [];
     for (const m of chat2.messages.slice(from, cut2)) {
@@ -1341,7 +1343,7 @@ ${lines.join("\n").slice(0, 12e4)}`;
       { role: "system", content: "Summarise this conversation between a user and their AI agent so the agent can continue the work. Keep: the user's goals and preferences, decisions made, files/folders/URLs/commands that matter, what was built or changed, current state, open problems and next steps. Be specific and compact (max ~600 words). Plain text." },
       { role: "user", content: prompt }
     ], [], signal, platform, null);
-    if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model);
+    if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model, res.usage);
     if (res.content) chat2.summary = { text: res.content.trim(), upto: cut2 };
     return chat2.summary || null;
   }
@@ -1373,18 +1375,19 @@ ${lines.join("\n").slice(0, 12e4)}`;
     ];
     const maxSteps = Number(settings2.maxSteps) || 40;
     let taskCost = 0;
-    const addCost = (c, m) => {
+    const addCost = (c, m, u) => {
       c = Number(c) || 0;
-      if (!c) return;
+      const used = u && (Number(u.prompt_tokens) || 0) + (Number(u.completion_tokens) || 0);
+      if (!c && !used) return;
       taskCost += c;
       chat2.cost = (chat2.cost || 0) + c;
-      if (hooks.onCost) hooks.onCost(c, m);
+      if (hooks.onCost) hooks.onCost(c, m, u);
     };
     for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) throw new DOMException("Stopped", "AbortError");
       if (hooks.beforeStep) await hooks.beforeStep(taskCost);
       try {
-        await maybeCompact(chat2, settings2, model, platform, signal, { ...hooks, onCost: (c, m) => addCost(c, m) });
+        await maybeCompact(chat2, settings2, model, platform, signal, { ...hooks, onCost: (c, m, u2) => addCost(c, m, u2) });
       } catch (e) {
         if (e.name === "AbortError") throw e;
       }
@@ -1396,7 +1399,7 @@ ${lines.join("\n").slice(0, 12e4)}`;
         msg = await callModel(settings2, model, messages, tools, signal, platform, hooks.onStream);
       }
       const u = msg.usage || {};
-      addCost(u.cost, msg.model || model);
+      addCost(u.cost, msg.model || model, u);
       chat2.tokens = (chat2.tokens || 0) + (Number(u.total_tokens) || 0);
       const saved = { role: "assistant", content: msg.content || "", model: msg.model || model };
       if (msg.tool_calls.length) saved.tool_calls = msg.tool_calls;
@@ -1991,6 +1994,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     // thinking effort remembered per model (composer pill)
     ngnRate: 1400,
     // ₦ per $1, for the per-chat cost chip
+    // "what this month would have cost elsewhere" - edit the list in Settings > Spending
+    comparePrices: "Claude Opus 5.5 | 4 | 20\nClaude Sonnet 5.5 | 2 | 10\nGPT-5 | 1.25 | 10",
     helperUrl: "http://127.0.0.1:8765",
     helperToken: "",
     confirmMode: "never",
@@ -2634,7 +2639,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     const c = chats[current];
     if (running) return;
     if (!c || (c.messages || []).length < 4) {
-      setStatus("Nothing to compact yet — this chat is still short.");
+      setStatus("Compact needs at least 4 messages in this chat.");
       return;
     }
     if (!settings.apiKey) {
@@ -2651,17 +2656,17 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       await checkHelper();
       const sum = await compactChat(c, settings, useModel || settings.model, helperOk, void 0, {
         onStatus: setStatus,
-        onCost: (a, mm) => {
-          recordCost(a, mm);
+        onCost: (a, mm, u) => {
+          recordCost(a, mm, u);
           c.calls = (c.calls || 0) + 1;
         }
       });
-      setStatus(sum ? `Compacted: ${sum.text.length} chars kept, older turns dropped` : "Nothing to compact yet — this chat is still short.");
+      setStatus(sum ? `Compacted: ${sum.text.length} chars kept, older turns dropped` : "Nothing to compact — every message is still inside the last few turns.");
       render();
       saveChats();
       updateChips();
     } catch (e) {
-      setStatus("Compact failed: " + (e.message || e));
+      setStatus("Compact failed on " + (useModel || settings.model) + ": " + (e.message || e));
     } finally {
       if (el) el.classList.remove("busy");
     }
@@ -2698,8 +2703,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
           draft = null;
         },
         localTool,
-        onCost: (a, m) => {
-          recordCost(a, m);
+        onCost: (a, m, u) => {
+          recordCost(a, m, u);
           c.calls = (c.calls || 0) + 1;
           updateChips();
         },
@@ -2751,12 +2756,33 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     return v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString("en-NG");
   };
   var moneyBoth = (x) => `${money(x)} = ₦${naira(x)}`;
-  function recordCost(amount, model) {
+  var toks = (n) => {
+    n = Number(n) || 0;
+    return n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+  };
+  function comparePrices() {
+    const rows = [];
+    for (const line of String(settings.comparePrices || DEFAULTS.comparePrices).split("\n")) {
+      const p = line.split("|").map((x) => x.trim());
+      if (p.length < 3 || !p[0]) continue;
+      const pin = parseFloat(p[1]), pout = parseFloat(p[2]);
+      if (!isFinite(pin) || !isFinite(pout)) continue;
+      rows.push({ name: p[0], in: pin, out: pout });
+    }
+    return rows;
+  }
+  var priceOf = (row, tin, tout) => tin / 1e6 * row.in + tout / 1e6 * row.out;
+  function recordCost(amount, model, usage) {
     amount = Number(amount) || 0;
-    if (!amount) return;
+    const u = usage || {};
+    const inTok = Number(u.prompt_tokens) || 0, outTok = Number(u.completion_tokens) || 0;
+    if (!amount && !inTok && !outTok) return;
     settings.usage = settings.usage || { days: {} };
-    const d = settings.usage.days[dayKey()] = settings.usage.days[dayKey()] || { total: 0, models: {} };
+    const d = settings.usage.days[dayKey()] = settings.usage.days[dayKey()] || { total: 0, models: {}, in: 0, out: 0, calls: 0 };
     d.total += amount;
+    d.in = (Number(d.in) || 0) + inTok;
+    d.out = (Number(d.out) || 0) + outTok;
+    d.calls = (Number(d.calls) || 0) + 1;
     const m = String(model || "other").split("/").pop();
     d.models[m] = (d.models[m] || 0) + amount;
     const keys = Object.keys(settings.usage.days).sort();
@@ -2766,21 +2792,41 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   function spendTotals() {
     const days = settings.usage && settings.usage.days || {};
     const t = dayKey(), m = t.slice(0, 7);
-    let today = 0, month = 0;
+    let today = 0, month = 0, todayIn = 0, todayOut = 0, monthIn = 0, monthOut = 0, monthCalls = 0;
     for (const [k, v] of Object.entries(days)) {
-      if (k === t) today += v.total;
-      if (k.startsWith(m)) month += v.total;
+      const vin = Number(v.in) || 0, vout = Number(v.out) || 0;
+      if (k === t) {
+        today += v.total;
+        todayIn += vin;
+        todayOut += vout;
+      }
+      if (k.startsWith(m)) {
+        month += v.total;
+        monthIn += vin;
+        monthOut += vout;
+        monthCalls += Number(v.calls) || 0;
+      }
     }
-    return { today, month };
+    return { today, month, todayIn, todayOut, monthIn, monthOut, monthCalls };
   }
   var storeTimer = null;
   function saveStoreSoon() {
     clearTimeout(storeTimer);
     storeTimer = setTimeout(() => saveStore(), 800);
   }
+  function cmpHtml(tin, tout, paid, calls) {
+    const rows = comparePrices();
+    if (!tin && !tout) return '<div class="hint">Tokens start counting from this update, so this month’s comparison fills in as you work.</div>';
+    const body = rows.length ? `<table class="usage"><tr><th>If you had used</th><th>$</th><th>₦</th></tr>${rows.map((r) => {
+      const v = priceOf(r, tin, tout);
+      return `<tr><td>${escapeHtml(r.name)}</td><td>$${v.toFixed(2)}</td><td class="ngn">₦${naira(v)}</td></tr>`;
+    }).join("")}</table>` : "";
+    const first = rows.length ? priceOf(rows[0], tin, tout) : 0;
+    return `<div class="hint">This month: <b>${toks(tin)}</b> in + <b>${toks(tout)}</b> out tokens over ${calls} call${calls === 1 ? "" : "s"} — you paid <b>${moneyBoth(paid)}</b>${first ? `; ${escapeHtml(rows[0].name)} would have been ${moneyBoth(first)}` : ""}.</div>${body}`;
+  }
   function renderUsage() {
     const days = settings.usage && settings.usage.days || {};
-    const { today, month } = spendTotals();
+    const { today, month, monthIn, monthOut, monthCalls } = spendTotals();
     const last = Object.keys(days).sort().reverse().slice(0, 14);
     const models = {};
     for (const [k, v] of Object.entries(days)) if (k.startsWith(dayKey().slice(0, 7))) for (const [mm, c] of Object.entries(v.models || {})) models[mm] = (models[mm] || 0) + c;
@@ -2788,7 +2834,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     $("usage-box").innerHTML = `<div class="usage-tot"><div><b>${money(today)}</b><span>₦${naira(today)} · today</span></div><div><b>${money(month)}</b><span>₦${naira(month)} · this month</span></div></div>
     <div class="hint">At ₦${ngnRate()}/$1 (change it below).</div>
     ${last.length ? `<table class="usage"><tr><th>Day</th><th>$</th><th>₦</th></tr>${last.map((k) => `<tr><td>${k}</td><td>$${days[k].total.toFixed(4)}</td>${ncol(days[k].total)}</tr>`).join("")}</table>` : '<div class="hint">No spending recorded yet.</div>'}
-    ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>$</th><th>₦</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td>${ncol(v)}</tr>`).join("")}</table>` : ""}`;
+    ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>$</th><th>₦</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td>${ncol(v)}</tr>`).join("")}</table>` : ""}
+    ${cmpHtml(monthIn, monthOut, month, monthCalls)}`;
   }
   var CREDIT_URL = "https://openrouter.ai/api/v1/credits";
   var creditBusy = false;
@@ -3547,7 +3594,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     });
   }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
-  var FIELDS = ["theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
+  var FIELDS = ["comparePrices", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
   function openSettings() {
     FIELDS.forEach((f) => {
       $("s-" + f).value = settings[f] ?? "";
