@@ -2575,10 +2575,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     $("pill-model").classList.toggle("hidden", !!($("strong").checked && settings.strongModel));
     renderEffort();
     const cost = c ? c.cost || 0 : 0;
-    const rate = Number(settings.ngnRate) || 1400;
-    const naira = cost * rate;
-    $("chip-cost").textContent = cost ? `₦${naira < 10 ? naira.toFixed(1) : Math.round(naira)}${c.calls ? ` · ${c.calls}` : ""}` : "";
-    $("chip-cost").title = c ? `This chat: ₦${naira.toFixed(2)} ($${cost.toFixed(4)}) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens` : "";
+    $("chip-cost").textContent = cost ? `${money(cost)} · ₦${naira(cost)}${c.calls ? ` · ${c.calls}` : ""}` : "";
+    $("chip-cost").title = c ? `This chat: $${cost.toFixed(4)} = ₦${naira(cost)} (@ ₦${ngnRate()}/$1) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens` : "";
     updatePills();
   }
   function setStatus(t) {
@@ -2707,11 +2705,11 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         },
         beforeStep: async (taskCost) => {
           const { today, month } = spendTotals();
-          if (settings.dailyBudget > 0 && today >= settings.dailyBudget) throw new Error(`Daily budget of $${settings.dailyBudget} reached (${money(today)} spent today). Raise it in Settings → Spending.`);
-          if (settings.monthlyBudget > 0 && month >= settings.monthlyBudget) throw new Error(`Monthly budget of $${settings.monthlyBudget} reached (${money(month)} this month). Raise it in Settings → Spending.`);
+          if (settings.dailyBudget > 0 && today >= settings.dailyBudget) throw new Error(`Daily budget of $${settings.dailyBudget} reached (${moneyBoth(today)} spent today). Raise it in Settings → Spending.`);
+          if (settings.monthlyBudget > 0 && month >= settings.monthlyBudget) throw new Error(`Monthly budget of $${settings.monthlyBudget} reached (${moneyBoth(month)} this month). Raise it in Settings → Spending.`);
           if (nextWarn > 0 && taskCost >= nextWarn) {
-            const ok = await confirmAction(`This task has cost **${money(taskCost)}** so far. Keep going?`);
-            if (!ok) throw new Error(`Stopped at ${money(taskCost)} - you chose not to continue.`);
+            const ok = await confirmAction(`This task has cost **${moneyBoth(taskCost)}** so far. Keep going?`);
+            if (!ok) throw new Error(`Stopped at ${moneyBoth(taskCost)} - you chose not to continue.`);
             nextWarn += Number(settings.taskWarn) || 0;
           }
         }
@@ -2747,6 +2745,12 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   }
   var dayKey = (d = /* @__PURE__ */ new Date()) => d.toISOString().slice(0, 10);
   var money = (x) => "$" + (x < 0.01 ? x.toFixed(4) : x < 1 ? x.toFixed(3) : x.toFixed(2));
+  var ngnRate = () => Number(settings.ngnRate) || 1400;
+  var naira = (x) => {
+    const v = (Number(x) || 0) * ngnRate();
+    return v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString("en-NG");
+  };
+  var moneyBoth = (x) => `${money(x)} = ₦${naira(x)}`;
   function recordCost(amount, model) {
     amount = Number(amount) || 0;
     if (!amount) return;
@@ -2780,9 +2784,11 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     const last = Object.keys(days).sort().reverse().slice(0, 14);
     const models = {};
     for (const [k, v] of Object.entries(days)) if (k.startsWith(dayKey().slice(0, 7))) for (const [mm, c] of Object.entries(v.models || {})) models[mm] = (models[mm] || 0) + c;
-    $("usage-box").innerHTML = `<div class="usage-tot"><div><b>${money(today)}</b><span>today</span></div><div><b>${money(month)}</b><span>this month</span></div></div>
-    ${last.length ? `<table class="usage"><tr><th>Day</th><th>Cost</th></tr>${last.map((k) => `<tr><td>${k}</td><td>$${days[k].total.toFixed(4)}</td></tr>`).join("")}</table>` : '<div class="hint">No spending recorded yet.</div>'}
-    ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>Cost</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td></tr>`).join("")}</table>` : ""}`;
+    const ncol = (v) => `<td class="ngn">₦${naira(v)}</td>`;
+    $("usage-box").innerHTML = `<div class="usage-tot"><div><b>${money(today)}</b><span>₦${naira(today)} · today</span></div><div><b>${money(month)}</b><span>₦${naira(month)} · this month</span></div></div>
+    <div class="hint">At ₦${ngnRate()}/$1 (change it below).</div>
+    ${last.length ? `<table class="usage"><tr><th>Day</th><th>$</th><th>₦</th></tr>${last.map((k) => `<tr><td>${k}</td><td>$${days[k].total.toFixed(4)}</td>${ncol(days[k].total)}</tr>`).join("")}</table>` : '<div class="hint">No spending recorded yet.</div>'}
+    ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>$</th><th>₦</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td>${ncol(v)}</tr>`).join("")}</table>` : ""}`;
   }
   var CREDIT_URL = "https://openrouter.ai/api/v1/credits";
   var creditBusy = false;
