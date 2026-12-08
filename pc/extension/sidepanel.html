@@ -50,6 +50,7 @@
         <button id="btn-plus" class="attach plus" title="Add files, photos and more" type="button" aria-haspopup="menu"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
         <div class="grow pills">
           <button id="pill-model" class="pill model" type="button" title="Choose model"><span></span><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button id="pill-effort" class="pill effort" type="button" title="Thinking effort"><span></span><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
           <button id="pill-project" class="pill hidden" type="button" title="Project"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span></span></button>
           <button id="pill-strong" class="pill strong hidden" type="button" title="Strong model is on - tap to turn off"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Strong</span></button>
           <span id="chip-speak" class="hidden"></span>
@@ -70,6 +71,7 @@
     </div>
     <div class="composer-meta">
       <span class="chip ghost" id="chip-helper" title="Workspace helper status">Workspace</span>
+      <button class="chip ghost" id="btn-compact" type="button" title="Summarise this chat's earlier turns so the next reply is cheaper">🧹 Compact</button>
       <span class="chip ghost" id="chip-cost" title="Cost of this chat"></span>
     </div>
   </footer>
@@ -239,6 +241,7 @@
       <div id="usage-box"></div>
       <label>Daily budget in $ (0 = no limit)<input id="s-dailyBudget" class="field" inputmode="decimal"></label>
       <label>Monthly budget in $ (0 = no limit)<input id="s-monthlyBudget" class="field" inputmode="decimal"></label>
+      <label>Naira per $1 (for the per-chat cost chip)<input id="s-ngnRate" class="field" inputmode="numeric" placeholder="1400"></label>
       <label>Ask me every time a task costs another $… (0 = never)<input id="s-taskWarn" class="field" inputmode="decimal"></label>
 
       <h3>Reliability</h3>

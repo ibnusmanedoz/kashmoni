@@ -296,17 +296,17 @@ function estimateTokens(msgs) {
   return Math.round(chars / 3.5);
 }
 
-async function maybeCompact(chat, settings, model, platform, signal, hooks) {
+async function maybeCompact(chat, settings, model, platform, signal, hooks, force = false) {
   const limit = Number(settings.compactAt) || 60000;
   const from = chat.summary ? chat.summary.upto : 0;
-  if (estimateTokens(chat.messages.slice(from)) < limit) return;
+  if (!force && estimateTokens(chat.messages.slice(from)) < limit) return null;
   // cut at a user message, keeping roughly the last 10 messages untouched
   let cut = -1;
   for (let i = chat.messages.length - 10; i > from; i--) {
     const m = chat.messages[i];
     if (m && m.role === "user" && !m.auto) { cut = i; break; }
   }
-  if (cut <= from) return;
+  if (cut <= from) return null;
   hooks.onStatus("Summarising earlier conversation…");
   const lines = [];
   for (const m of chat.messages.slice(from, cut)) {
@@ -323,6 +323,15 @@ async function maybeCompact(chat, settings, model, platform, signal, hooks) {
   ], [], signal, platform, null);
   if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model);
   if (res.content) chat.summary = { text: res.content.trim(), upto: cut };
+  return chat.summary || null;
+}
+
+// The 🧹 Compact button: summarise the earlier turns now, whatever the size.
+// Returns the new summary, or null when there is nothing worth compacting yet.
+export async function compactChat(chat, settings, model, platform, signal, hooks) {
+  if (!chat || !Array.isArray(chat.messages) || chat.messages.length < 4) return null;
+  const h = { onStatus: () => {}, ...(hooks || {}) };
+  return maybeCompact(chat, settings, model, platform, signal, h, true);
 }
 
 /**

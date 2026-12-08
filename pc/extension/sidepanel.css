@@ -573,3 +573,10 @@ table.usage { width: 100%; margin-bottom: 12px; font-size: 12.5px; border: 1px s
 
 .uprevs { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .uprevs .doc-card { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--surface); }
+
+/* composer: thinking-effort pill + compact chip */
+.pill.effort { color: var(--subtle); }
+.pill.effort.quick { color: var(--warn); }
+.pill.effort.deep { color: var(--accent); }
+#btn-compact { margin-left: 8px; }
+#btn-compact.busy { opacity: .45; pointer-events: none; }

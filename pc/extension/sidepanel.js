@@ -1,6 +1,6 @@
 // Kash Moni AI - side panel UI: chats, settings, rendering.
 import { renderMarkdown, escapeHtml } from "./js/markdown.js";
-import { runAgent, fixDangling } from "./js/agent.js";
+import { runAgent, fixDangling, compactChat } from "./js/agent.js";
 import { BROWSER_TOOLS, WEB_TOOLS, WORKSPACE_TOOLS, runTool, uploadToWorkspace } from "./js/tools.js";
 
 const PLATFORM = {
@@ -41,6 +41,8 @@ const DEFAULTS = {
   model: "deepseek/deepseek-v4.1-flash",
   strongModel: "",
   reasoning: "default",
+  effortMap: {},   // thinking effort remembered per model (composer pill)
+  ngnRate: 1400,   // ₦ per $1, for the per-chat cost chip
   helperUrl: "http://127.0.0.1:8765",
   helperToken: "",
   confirmMode: "never",
@@ -401,7 +403,7 @@ function wirePlusMenu() {
   $("pm-project").onclick = openProjects;
   $("pm-model").onclick = (e) => { e.stopPropagation(); toggleModelMenu(true); };
   $("pm-speak").onchange = async () => { settings.speakReplies = $("pm-speak").checked; if (!settings.speakReplies) stopSpeaking(); updateSpeakChip(); await saveStore(); };
-  $("pill-strong").onclick = () => { $("strong").checked = false; updateChips(); };
+  $("pill-strong").onclick = () => { $("strong").checked = false; applySavedEffort(settings.model); updateChips(); };
   $("pill-project").onclick = openProjects;
   document.addEventListener("click", (e) => { if (!e.target.closest("#plus-menu") && !e.target.closest("#btn-plus")) togglePlusMenu(false); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") togglePlusMenu(false); });
@@ -420,6 +422,47 @@ function modelLabel(m) {
   if (!m) return "no model";
   if (m === settings.freeModel) return "Free";
   return m.split("/").pop().replace(/:free$/, " (free)").replace(/-\d{2}-\d{2}$|-\d{8}$/, "");
+}
+// ------------------------------------------------------------------ thinking effort (composer pill)
+// Three plain choices, sent as the model's `reasoning.effort`. Remembered per model,
+// so the cheap model can stay on Default while a pricey one is pinned to Quick.
+const EFFORTS = [
+  { id: "default", label: "Default", effort: "default", hint: "the model decides" },
+  { id: "quick", label: "Quick", effort: "low", hint: "least thinking, cheapest" },
+  { id: "deep", label: "Deep", effort: "high", hint: "most thinking, slowest" },
+];
+function effortId() {
+  const e = EFFORTS.find((x) => x.effort === (settings.reasoning || "default"));
+  return e ? e.id : "default";
+}
+function renderEffort() {
+  const el = $("pill-effort");
+  if (!el) return;
+  const e = EFFORTS.find((x) => x.id === effortId()) || EFFORTS[0];
+  const m = currentModel();
+  el.querySelector("span").textContent = e.label;
+  el.classList.toggle("quick", e.id === "quick");
+  el.classList.toggle("deep", e.id === "deep");
+  el.title = `Thinking effort: ${e.label} (${e.hint})${m !== "auto" ? " — " + modelLabel(m) : ""}`;
+}
+function setEffort(id, model) {
+  const e = EFFORTS.find((x) => x.id === id) || EFFORTS[0];
+  settings.reasoning = e.effort;
+  if (model && model !== "auto") settings.effortMap = { ...(settings.effortMap || {}), [model]: e.id };
+  renderEffort();
+}
+// When you switch model, bring back the effort you last chose for it.
+function applySavedEffort(model) {
+  const id = (settings.effortMap || {})[model];
+  if (id) settings.reasoning = (EFFORTS.find((x) => x.id === id) || EFFORTS[0]).effort;
+  renderEffort();
+}
+async function cycleEffort() {
+  const i = EFFORTS.findIndex((x) => x.id === effortId());
+  const next = EFFORTS[(i + 1) % EFFORTS.length];
+  setEffort(next.id, currentModel());
+  await saveStore();
+  if (typeof setStatus === "function") setStatus(`Effort: ${next.label} (${next.hint})`);
 }
 function quickModels() {
   return String(settings.quickModels || "").split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
@@ -451,6 +494,7 @@ async function pickModel(id) {
   if (id === "strong") { $("strong").checked = true; updateChips(); return; }
   $("strong").checked = false;
   settings.pick = id;
+  applySavedEffort(id === "auto" ? settings.model : id);
   updateChips();
   await saveStore();
 }
@@ -473,9 +517,12 @@ function updateChips() {
   $("pill-model").querySelector("span").textContent = modelLabel(m);
   $("pill-model").title = $("chip-model").title + " - tap to change";
   $("pill-model").classList.toggle("hidden", !!($("strong").checked && settings.strongModel)); // the Strong pill shows instead
+  renderEffort();
   const cost = c ? c.cost || 0 : 0;
-  $("chip-cost").textContent = cost ? `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}` : "";
-  $("chip-cost").title = c ? `This chat: ${c.tokens || 0} tokens, $${cost.toFixed(5)}` : "";
+  const rate = Number(settings.ngnRate) || 1400;
+  const naira = cost * rate;
+  $("chip-cost").textContent = cost ? `₦${naira < 10 ? naira.toFixed(1) : Math.round(naira)}${c.calls ? ` · ${c.calls}` : ""}` : "";
+  $("chip-cost").title = c ? `This chat: ₦${naira.toFixed(2)} ($${cost.toFixed(4)}) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens` : "";
   updatePills();
 }
 
@@ -519,6 +566,33 @@ async function send(text) {
   await runChat(c);
 }
 
+// 🧹 Compact: summarise the earlier turns of this chat now, so the next reply
+// doesn't re-send (and re-bill) the whole history.
+async function compactCurrentChat() {
+  const c = chats[current];
+  if (running) return;
+  if (!c || (c.messages || []).length < 4) { setStatus("Nothing to compact yet — this chat is still short."); return; }
+  if (!settings.apiKey) { openSettings(); $("s-key-result").textContent = "Add your OpenRouter key first."; return; }
+  const el = $("btn-compact");
+  const m = currentModel();
+  const useModel = m === "auto" ? settings.model : m;
+  if (el) el.classList.add("busy");
+  setStatus("Compacting…");
+  try {
+    await checkHelper();
+    const sum = await compactChat(c, settings, useModel || settings.model, helperOk, undefined, {
+      onStatus: setStatus,
+      onCost: (a, mm) => { recordCost(a, mm); c.calls = (c.calls || 0) + 1; },
+    });
+    setStatus(sum ? `Compacted: ${sum.text.length} chars kept, older turns dropped` : "Nothing to compact yet — this chat is still short.");
+    render(); saveChats(); updateChips();
+  } catch (e) {
+    setStatus("Compact failed: " + (e.message || e));
+  } finally {
+    if (el) el.classList.remove("busy");
+  }
+}
+
 async function runChat(c) {
   stopSpeaking();
   const model = currentModel();
@@ -537,7 +611,7 @@ async function runChat(c) {
       onStream: (acc) => { draft = acc; if (acc.content) setStatus("Writing…"); renderSoon(); },
       onStreamEnd: () => { draft = null; },
       localTool,
-      onCost: recordCost,
+      onCost: (a, m) => { recordCost(a, m); c.calls = (c.calls || 0) + 1; updateChips(); },
       beforeStep: async (taskCost) => {
         const { today, month } = spendTotals();
         if (settings.dailyBudget > 0 && today >= settings.dailyBudget) throw new Error(`Daily budget of $${settings.dailyBudget} reached (${money(today)} spent today). Raise it in Settings → Spending.`);
@@ -1171,8 +1245,8 @@ function wireVoiceMenu() {
 }
 
 // ------------------------------------------------------------------ settings
-const NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn"];
-const FIELDS = ["theme", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
+const NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
+const FIELDS = ["theme", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
 function openSettings() {
   FIELDS.forEach((f) => { $("s-" + f).value = settings[f] ?? ""; });
   renderConnections();
@@ -1670,8 +1744,11 @@ function wire() {
   wireModelMenu();
   $("strong").onchange = () => {
     if ($("strong").checked && !settings.strongModel) { $("strong").checked = false; openSettings(); $("s-key-result").textContent = "Set a strong model first."; }
+    if ($("strong").checked) applySavedEffort(settings.strongModel);
     updateChips();
   };
+  if ($("pill-effort")) $("pill-effort").onclick = (e) => { e.stopPropagation(); cycleEffort(); };
+  if ($("btn-compact")) $("btn-compact").onclick = compactCurrentChat;
   document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => b.closest(".overlay").classList.add("hidden")));
   $("s-save").onclick = async () => { await saveSettings(); $("view-settings").classList.add("hidden"); render(); };
   $("s-load-models").onclick = loadModels;
