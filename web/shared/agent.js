@@ -342,13 +342,15 @@ export async function compactChat(chat, settings, model, platform, signal, hooks
   } catch (e) {
     // A provider can be down, busy or rate-limited without the user's other
     // models being affected, so try one more model before giving up.
-    const alt = [settings.fallbackModel, settings.model].find((m) => m && m !== model);
-    if (!alt || (e && e.name === "AbortError")) throw e;
-    h.onStatus(`Summary failed on ${model} — trying ${alt}…`);
+    if (e && e.name === "AbortError") throw e;
+    const alt = [settings.fallbackModel, settings.model, settings.strongModel].find((m) => m && m !== model);
+    const retryModel = alt || model;   // no second model configured: the same one, once more
+    h.onStatus(`Summary failed on ${model} — retrying with ${retryModel}…`);
+    if (!alt) await new Promise((r) => setTimeout(r, 2000));   // most provider errors are a brief 429
     try {
-      return await maybeCompact(chat, settings, alt, platform, signal, h, true);
+      return await maybeCompact(chat, settings, retryModel, platform, signal, h, true);
     } catch (e2) {
-      throw new Error(`${model}: ${e.message || e} | ${alt}: ${e2.message || e2}`);
+      throw new Error(`${model}: ${e.message || e}${alt ? ` | ${alt}: ${e2.message || e2}` : ` | retry: ${e2.message || e2}`}`);
     }
   }
 }
