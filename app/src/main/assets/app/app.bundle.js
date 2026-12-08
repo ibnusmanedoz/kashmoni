@@ -3334,19 +3334,35 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     updateInfo = { app: null, helper: null };
     const notes = [];
     if (PLATFORM.name === "android") {
+      const http = PLATFORM.http || fetch;
+      const mine = PLATFORM.appBuild ? await PLATFORM.appBuild() : 0;
+      const soon = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+      let n = 0, assetUrl = "";
+      const fallbackUrl = `https://github.com/${repo}/releases/latest/download/KashMoniAI.apk`;
       try {
-        const r = await (PLATFORM.http || fetch)(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { Accept: "application/vnd.github+json", "User-Agent": "KashMoniAI" } });
-        const j = await r.json();
-        const n = parseInt(String(j.tag_name || "").replace(/\D+/g, ""), 10) || 0;
-        const mine = PLATFORM.appBuild ? await PLATFORM.appBuild() : 0;
-        const asset = (j.assets || []).find((a) => /\.apk$/i.test(a.name));
-        if (asset && 100 + n > mine) {
-          updateInfo.app = { url: asset.browser_download_url, build: n };
-          notes.push(`New app build ${n} (you have ${mine - 100}).`);
-        } else notes.push(`App is up to date (build ${mine - 100}).`);
+        const r = await soon(http(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { Accept: "application/vnd.github+json", "User-Agent": "KashMoniAI" } }), 12e3);
+        if (r.ok) {
+          const j = await r.json();
+          n = parseInt(String(j.tag_name || "").replace(/\D+/g, ""), 10) || 0;
+          const asset = (j.assets || []).find((a) => /\.apk$/i.test(a.name));
+          if (asset) assetUrl = asset.browser_download_url;
+        }
       } catch (e) {
-        notes.push("Could not check app updates: " + e.message);
       }
+      if (!n) {
+        try {
+          const r2 = await soon(http(`https://github.com/${repo}/releases.atom`, { headers: { "User-Agent": "KashMoniAI" } }), 12e3);
+          const xml = r2.ok ? await r2.text() : "";
+          const idm = /Repository\/\d+\/([^<\s]+)/.exec(xml);
+          if (idm) n = parseInt(idm[1].replace(/\D+/g, ""), 10) || 0;
+        } catch (e) {
+        }
+      }
+      if (!n) notes.push("Could not check for app updates (GitHub unreachable or rate-limited). Try again later.");
+      else if (100 + n > mine) {
+        updateInfo.app = { url: assetUrl || fallbackUrl, build: n };
+        notes.push(`New app build ${n} (you have ${mine - 100}).`);
+      } else notes.push(`App is up to date (build ${mine - 100}).`);
     }
     if (helperOk) {
       try {
