@@ -337,7 +337,20 @@ async function maybeCompact(chat, settings, model, platform, signal, hooks, forc
 export async function compactChat(chat, settings, model, platform, signal, hooks) {
   if (!chat || !Array.isArray(chat.messages) || chat.messages.length < 4) return null;
   const h = { onStatus: () => {}, ...(hooks || {}) };
-  return maybeCompact(chat, settings, model, platform, signal, h, true);
+  try {
+    return await maybeCompact(chat, settings, model, platform, signal, h, true);
+  } catch (e) {
+    // A provider can be down, busy or rate-limited without the user's other
+    // models being affected, so try one more model before giving up.
+    const alt = [settings.fallbackModel, settings.model].find((m) => m && m !== model);
+    if (!alt || (e && e.name === "AbortError")) throw e;
+    h.onStatus(`Summary failed on ${model} — trying ${alt}…`);
+    try {
+      return await maybeCompact(chat, settings, alt, platform, signal, h, true);
+    } catch (e2) {
+      throw new Error(`${model}: ${e.message || e} | ${alt}: ${e2.message || e2}`);
+    }
+  }
 }
 
 /**

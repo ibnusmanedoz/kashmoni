@@ -606,7 +606,12 @@ async function compactCurrentChat() {
     setStatus(sum ? `Compacted: ${sum.text.length} chars kept, older turns dropped` : "Nothing to compact — every message is still inside the last few turns.");
     render(); saveChats(); updateChips();
   } catch (e) {
-    setStatus("Compact failed on " + (useModel || settings.model) + ": " + (e.message || e));
+    // The status line is short and easy to miss, so keep the full reason in the chat
+    // where it can be read and copied.
+    const why = (e && (e.message || e)) || "unknown error";
+    setStatus("Compact failed — see the note in this chat");
+    c.messages.push({ role: "error", content: "Compact failed on " + (useModel || settings.model) + ": " + why });
+    render(); saveChats();
   } finally {
     if (el) el.classList.remove("busy");
   }

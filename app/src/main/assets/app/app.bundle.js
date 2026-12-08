@@ -2666,7 +2666,11 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       saveChats();
       updateChips();
     } catch (e) {
-      setStatus("Compact failed on " + (useModel || settings.model) + ": " + (e.message || e));
+      const why = e && (e.message || e) || "unknown error";
+      setStatus("Compact failed — see the note in this chat");
+      c.messages.push({ role: "error", content: "Compact failed on " + (useModel || settings.model) + ": " + why });
+      render();
+      saveChats();
     } finally {
       if (el) el.classList.remove("busy");
     }
