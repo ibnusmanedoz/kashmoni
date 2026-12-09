@@ -186,6 +186,14 @@ tr:last-child td { border-bottom: 0; }
 .mact:hover { background: var(--surface-2); color: var(--text); }
 .mact.on { color: var(--accent); background: var(--accent-soft); }
 .mact.done { color: var(--accent); }
+.vsw { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--subtle); margin-right: 4px; }
+.vsw button { border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.vsw button:hover:not([disabled]) { background: var(--surface-2); color: var(--text); }
+.vsw button[disabled] { opacity: .35; cursor: default; }
+.msg.user .vsw { display: flex; justify-content: flex-end; margin: 2px -6px -4px 0; white-space: nowrap; }
+.msg.user.editing { width: 100%; max-width: 100%; }
+.edit-box { width: 100%; min-height: 70px; resize: vertical; border: 1px solid var(--accent-line); border-radius: var(--r-sm); background: var(--bg); color: var(--text); font: inherit; padding: 8px 10px; }
+.edit-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
 /* ---------- work log (one block per task) ---------- */
 .work { border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); font-size: 13px; overflow: hidden; }

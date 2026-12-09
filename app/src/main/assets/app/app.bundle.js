@@ -1990,6 +1990,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   };
   var $ = (id) => document.getElementById(id);
   var ICON = {
+    edit: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+    again: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
     retry: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
     "send": '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
     "stop": '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg>',
@@ -2081,6 +2083,18 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveAll, 250);
   }
+  function flushChats() {
+    clearTimeout(saveTimer);
+    try {
+      if (typeof saveAll === "function") saveAll();
+      else chrome.storage.local.set({ km_chats: chats, km_current: current });
+    } catch {
+    }
+  }
+  window.addEventListener("pagehide", flushChats);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) flushChats();
+  });
   function saveAll() {
     native.saveState({ km_settings: settings, km_chats: chats, km_current: current });
   }
@@ -2279,7 +2293,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     else if (PLATFORM.openExternal) PLATFORM.openExternal(url);
   }
   function userBubble(m, i) {
-    const acts = msgActions(i, "user");
+    if (editingIdx === i && editingChat === current && !running) return editorBubble(m, i);
+    const acts = versionSwitch(m, i) + msgActions(i, "user");
     if (typeof m.content === "string") return `<div class="msg user">${escapeHtml(m.content)}${acts}</div>`;
     const text = m.display ?? m.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
     const imgs = m.content.filter((p) => p.type === "image_url").map((p) => `<img src="${p.image_url.url}" alt="">`).join("");
@@ -2298,7 +2313,87 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   }
   function msgActions(i, kind) {
     const read = kind === "ai" ? `<button class="mact" type="button" data-read="${i}" title="Read aloud">${ICON.speaker}<span>Read</span></button>` : "";
-    return `<div class="mact-row">${read}<button class="mact" type="button" data-copy="${i}" title="Copy">${ICON.copy}<span>Copy</span></button></div>`;
+    const extra = kind === "user" ? `<button class="mact" type="button" data-edit="${i}" title="Edit and send again">${ICON.edit}<span>Edit</span></button>` : `<button class="mact" type="button" data-again="${i}" title="Get a different answer">${ICON.again}<span>Try again</span></button>`;
+    return `<div class="mact-row">${read}<button class="mact" type="button" data-copy="${i}" title="Copy">${ICON.copy}<span>Copy</span></button>${extra}</div>`;
+  }
+  var editingIdx = null;
+  var editingChat = null;
+  var userFields = (m) => ({ content: m.content, display: m.display, attachments: m.attachments, previews: m.previews });
+  function branchAt(c, u, fields) {
+    const m = c.messages[u];
+    const versions = m.versions ? [...m.versions] : [null];
+    const vi = m.versions ? m.vi : 0;
+    versions[vi] = { ...userFields(m), tail: c.messages.slice(u + 1) };
+    versions.push(null);
+    c.messages = c.messages.slice(0, u).concat([{ role: "user", ...fields, versions, vi: versions.length - 1 }]);
+    if (c.summary && c.summary.upto > u) delete c.summary;
+    c.interrupted = false;
+  }
+  function switchVersion(c, u, dir) {
+    const m = c.messages[u];
+    if (!m || !m.versions) return;
+    const to = m.vi + dir;
+    if (to < 0 || to >= m.versions.length || !m.versions[to]) return;
+    const versions = [...m.versions];
+    versions[m.vi] = { ...userFields(m), tail: c.messages.slice(u + 1) };
+    const v = versions[to];
+    versions[to] = null;
+    const { tail, ...fields } = v;
+    c.messages = c.messages.slice(0, u).concat([{ role: "user", ...fields, versions, vi: to }], tail || []);
+    if (c.summary && c.summary.upto > u) delete c.summary;
+  }
+  function lastUserBefore(c, i) {
+    for (let k = i; k >= 0; k--) {
+      const m = c.messages[k];
+      if (m && m.role === "user" && !m.auto) return k;
+    }
+    return -1;
+  }
+  function versionSwitch(m, i) {
+    if (!m.versions || m.versions.length < 2) return "";
+    return `<span class="vsw"><button type="button" data-ver="${i}" data-dir="-1" ${m.vi === 0 ? "disabled" : ""} title="Previous version">‹</button>${m.vi + 1}/${m.versions.length}<button type="button" data-ver="${i}" data-dir="1" ${m.vi === m.versions.length - 1 ? "disabled" : ""} title="Next version">›</button></span>`;
+  }
+  function editorBubble(m, i) {
+    const text = typeof m.content === "string" ? m.content : m.display ?? m.content.filter((p) => p.type === "text").map((p) => p.text)[0] ?? "";
+    const files = (m.attachments || []).length ? `<div class="hint">Attachments stay as they were.</div>` : "";
+    return `<div class="msg user editing"><textarea class="edit-box" id="edit-box" rows="3">${escapeHtml(text)}</textarea>${files}
+    <div class="edit-acts"><button class="btn ghost" type="button" data-edit-cancel="1">Cancel</button><button class="btn primary" type="button" data-edit-send="${i}">Send</button></div></div>`;
+  }
+  async function sendEdit(i) {
+    const c = chats[current];
+    const m = c && c.messages[i];
+    const box = $("edit-box");
+    const text = box ? box.value.trim() : "";
+    editingIdx = null;
+    if (!m || !text || running) {
+      render();
+      return;
+    }
+    let fields;
+    if (typeof m.content === "string") fields = { content: text };
+    else {
+      const parts = m.content.map((p) => ({ ...p }));
+      const first = parts.findIndex((p) => p.type === "text");
+      if (first >= 0) parts[first] = { type: "text", text };
+      else parts.unshift({ type: "text", text });
+      fields = { ...userFields(m), content: parts, display: text };
+    }
+    branchAt(c, i, fields);
+    c.updated = Date.now();
+    render();
+    saveChats();
+    await runChat(c);
+  }
+  async function tryAgain(aiIdx) {
+    const c = chats[current];
+    if (!c || running) return;
+    const u = lastUserBefore(c, aiIdx);
+    if (u < 0) return;
+    const m = c.messages[u];
+    branchAt(c, u, userFields(m));
+    render();
+    saveChats();
+    await runChat(c);
   }
   async function msgAction(btn) {
     const c = chats[current];
@@ -4539,6 +4634,51 @@ Fix the code and call create_3d_model again.`;
         }
         return;
       }
+      const ed = e.target.closest("[data-edit]");
+      if (ed) {
+        if (running) {
+          setStatus("Wait for the current task to finish (or stop it) before editing.");
+          return;
+        }
+        editingIdx = Number(ed.dataset.edit);
+        editingChat = current;
+        render();
+        const b = $("edit-box");
+        if (b) {
+          b.focus();
+          b.setSelectionRange(b.value.length, b.value.length);
+          b.style.height = Math.min(b.scrollHeight + 4, 300) + "px";
+        }
+        return;
+      }
+      if (e.target.closest("[data-edit-cancel]")) {
+        editingIdx = null;
+        render();
+        return;
+      }
+      const es = e.target.closest("[data-edit-send]");
+      if (es) {
+        sendEdit(Number(es.dataset.editSend));
+        return;
+      }
+      const ag = e.target.closest("[data-again]");
+      if (ag) {
+        if (running) {
+          setStatus("Wait for the current task to finish (or stop it) first.");
+          return;
+        }
+        tryAgain(Number(ag.dataset.again));
+        return;
+      }
+      const vs = e.target.closest("[data-ver]");
+      if (vs) {
+        if (running) return;
+        const c = chats[current];
+        switchVersion(c, Number(vs.dataset.ver), Number(vs.dataset.dir));
+        render();
+        saveChats();
+        return;
+      }
       const rd = e.target.closest("[data-read]"), cp = e.target.closest("[data-copy]");
       if (rd || cp) {
         msgAction(rd || cp);
@@ -4555,6 +4695,16 @@ Fix the code and call create_3d_model again.`;
         copyText(code);
         copy.textContent = "Copied";
         setTimeout(() => copy.textContent = "Copy", 1200);
+      }
+    });
+    $("messages").addEventListener("keydown", (e) => {
+      if (e.target.id !== "edit-box") return;
+      if (e.key === "Escape") {
+        editingIdx = null;
+        render();
+      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        sendEdit(editingIdx);
       }
     });
     $("messages").addEventListener("toggle", (e) => {
