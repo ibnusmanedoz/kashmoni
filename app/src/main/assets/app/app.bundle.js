@@ -2456,6 +2456,87 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     mdMemo.set(m, { src: m.content, html });
     return html;
   }
+  var typer = { shown: 0, msg: null, raf: 0, frame: 0 };
+  var follow = true;
+  var lastAutoTop = 0;
+  var touching = false;
+  function typedTarget() {
+    if (draft && draft.content) return draft.content;
+    if (typer.msg) return typer.msg.content || "";
+    return null;
+  }
+  function typingTick() {
+    typer.raf = 0;
+    const full = typedTarget();
+    if (full == null) {
+      typer.shown = 0;
+      return;
+    }
+    const backlog = full.length - typer.shown;
+    if (backlog > 0) {
+      typer.shown += Math.min(28, 3 + Math.ceil(backlog / 90));
+      if (typer.shown > full.length) typer.shown = full.length;
+      if (++typer.frame % 2 === 0 || typer.shown === full.length) {
+        const el = $("messages").querySelector("[data-typing]");
+        if (el) el.innerHTML = renderMarkdown(full.slice(0, typer.shown) + " ▍");
+        else if (typer.msg) typer.shown = full.length;
+        autoScroll();
+      }
+    }
+    if (typer.msg && !draft && typer.shown >= (typer.msg.content || "").length) {
+      typer.msg = null;
+      typer.shown = 0;
+      render();
+      return;
+    }
+    if (backlog > 0 || draft) typer.raf = requestAnimationFrame(typingTick);
+  }
+  function kickTyping() {
+    if (!typer.raf) typer.raf = requestAnimationFrame(typingTick);
+  }
+  function typedHtml(full) {
+    return renderMarkdown(full.slice(0, Math.min(typer.shown, full.length)) + " ▍");
+  }
+  function autoScroll() {
+    const box = $("messages");
+    if (!follow || touching) return;
+    box.scrollTop = box.scrollHeight;
+    lastAutoTop = box.scrollTop;
+    updateJumpBtn();
+  }
+  function updateJumpBtn() {
+    const box = $("messages"), b = $("jump-down");
+    if (!b) return;
+    const away = box.scrollHeight - box.scrollTop - box.clientHeight > 80;
+    b.classList.toggle("hidden", !away);
+  }
+  function wireScroll() {
+    const box = $("messages");
+    box.addEventListener("scroll", () => {
+      const fromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+      if (box.scrollTop < lastAutoTop - 6 && fromBottom > 30) follow = false;
+      if (fromBottom < 30) follow = true;
+      lastAutoTop = Math.min(lastAutoTop, box.scrollTop) || box.scrollTop;
+      if (fromBottom < 30) lastAutoTop = box.scrollTop;
+      updateJumpBtn();
+    }, { passive: true });
+    box.addEventListener("wheel", (e) => {
+      if (e.deltaY < 0) follow = false;
+    }, { passive: true });
+    box.addEventListener("touchstart", () => {
+      touching = true;
+    }, { passive: true });
+    box.addEventListener("touchend", () => {
+      touching = false;
+    }, { passive: true });
+    const b = $("jump-down");
+    if (b) b.onclick = () => {
+      follow = true;
+      box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+      lastAutoTop = box.scrollHeight;
+      setTimeout(updateJumpBtn, 400);
+    };
+  }
   function syncSendBtn() {
     const stop = !!running && current === runChatId;
     const b = $("btn-send");
@@ -2468,7 +2549,6 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     syncSendBtn();
     const c = chats[current];
     const box = $("messages");
-    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     if (!c || !c.messages.length) {
       box.innerHTML = `<div class="welcome"><img src="icon.png" alt=""><h1>Kash Moni AI</h1>
       <div>Your own AI agent. It controls the built-in browser, debugs sites and builds apps.</div>
@@ -2512,7 +2592,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         }
       } else if (m.role === "assistant") {
         flush(false);
-        if (m.content && m.content.trim()) html += `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
+        if (m.content && m.content.trim()) html += m === typer.msg && typer.shown < m.content.length ? `<div class="msg ai streaming" data-typing="1">${typedHtml(m.content)}</div>` : `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
       } else if (m.role === "artifact") {
         group = group || newGroup();
         group.artifacts.push(m);
@@ -2536,22 +2616,21 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
       html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
     if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
-    const live = box.querySelector(".msg.ai.streaming");
+    const live = box.querySelector(".msg.ai.streaming[data-live]");
     const sameList = lastCommit === html;
     if (sameList) {
-      const now = writing ? renderMarkdown(draft.content + " ▍") : "";
-      if (writing && live) live.innerHTML = now;
-      else if (writing) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming">${now}</div>`);
-      else if (live) live.remove();
+      if (writing && !live) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>`);
+      else if (!writing && live) live.remove();
     } else {
-      box.innerHTML = html + (writing ? `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>` : "");
+      box.innerHTML = html + (writing ? `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>` : "");
       lastCommit = html;
     }
-    if (nearBottom) {
-      if (sameList) box.scrollTop = box.scrollHeight;
-      else if (typeof box.scrollTo === "function") box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
-      else box.scrollTop = box.scrollHeight;
+    if (writing || typer.msg) kickTyping();
+    if (follow && !touching) {
+      box.scrollTop = box.scrollHeight;
+      lastAutoTop = box.scrollTop;
     }
+    updateJumpBtn();
     updateChips();
   }
   function updatePills() {
@@ -2817,6 +2896,9 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     autosize();
     render();
     saveChats();
+    follow = true;
+    typer.msg = null;
+    typer.shown = 0;
     $("messages").scrollTop = $("messages").scrollHeight;
     await runChat(c);
   }
@@ -2887,11 +2969,18 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         onStatus: setStatus,
         confirm: confirmAction,
         onStream: (acc) => {
+          if (acc !== draft) typer.shown = 0;
           draft = acc;
           if (acc.content) setStatus("Writing…");
           renderSoon();
         },
         onStreamEnd: () => {
+          const last = c.messages[c.messages.length - 1];
+          if (draft && last && last.role === "assistant" && last.content && last.content === draft.content && typer.shown < last.content.length) typer.msg = last;
+          else {
+            typer.msg = null;
+            typer.shown = 0;
+          }
           draft = null;
         },
         localTool,
@@ -2929,6 +3018,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       if (PLATFORM.busy) PLATFORM.busy(false);
       fixDangling(c);
       draft = null;
+      if (!typer.msg) typer.shown = 0;
       running = null;
       runChatId = null;
       c.running = false;
@@ -4407,6 +4497,7 @@ Fix the code and call create_3d_model again.`;
   };
   function wire() {
     $("btn-browser").onclick = () => native.showBrowser();
+    wireScroll();
     wirePlusMenu();
     wireConnections();
     wireProjects();

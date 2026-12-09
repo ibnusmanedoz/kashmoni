@@ -427,6 +427,67 @@ function mdOf(m) {
   return html;
 }
 
+// ------------------------------------------------------------------ typing + scrolling
+// Replies are revealed smoothly like typing, even when the model sends text in bursts.
+// The view follows the reply only while you're at the bottom: scroll up and it stays put
+// (read what's already there); the ↓ button or scrolling back down resumes following.
+const typer = { shown: 0, msg: null, raf: 0, frame: 0 };
+let follow = true, lastAutoTop = 0, touching = false;
+function typedTarget() {
+  if (draft && draft.content) return draft.content;
+  if (typer.msg) return typer.msg.content || "";
+  return null;
+}
+function typingTick() {
+  typer.raf = 0;
+  const full = typedTarget();
+  if (full == null) { typer.shown = 0; return; }
+  const backlog = full.length - typer.shown;
+  if (backlog > 0) {
+    typer.shown += Math.min(28, 3 + Math.ceil(backlog / 90)); // ~180-1700 chars/s: reads like typing, still catches up on bursts
+    if (typer.shown > full.length) typer.shown = full.length;
+    if (++typer.frame % 2 === 0 || typer.shown === full.length) {  // repaint at ~30 fps
+      const el = $("messages").querySelector("[data-typing]");
+      if (el) el.innerHTML = renderMarkdown(full.slice(0, typer.shown) + " ▍");
+      else if (typer.msg) typer.shown = full.length;          // bubble not on screen (other chat / a note)
+      autoScroll();
+    }
+  }
+  if (typer.msg && !draft && typer.shown >= (typer.msg.content || "").length) { typer.msg = null; typer.shown = 0; render(); return; }
+  if (backlog > 0 || draft) typer.raf = requestAnimationFrame(typingTick);
+}
+function kickTyping() { if (!typer.raf) typer.raf = requestAnimationFrame(typingTick); }
+function typedHtml(full) { return renderMarkdown(full.slice(0, Math.min(typer.shown, full.length)) + " ▍"); }
+function autoScroll() {
+  const box = $("messages");
+  if (!follow || touching) return;
+  box.scrollTop = box.scrollHeight;
+  lastAutoTop = box.scrollTop;
+  updateJumpBtn();
+}
+function updateJumpBtn() {
+  const box = $("messages"), b = $("jump-down");
+  if (!b) return;
+  const away = box.scrollHeight - box.scrollTop - box.clientHeight > 80;
+  b.classList.toggle("hidden", !away);
+}
+function wireScroll() {
+  const box = $("messages");
+  box.addEventListener("scroll", () => {
+    const fromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+    if (box.scrollTop < lastAutoTop - 6 && fromBottom > 30) follow = false;   // you scrolled up
+    if (fromBottom < 30) follow = true;                                         // back at the bottom
+    lastAutoTop = Math.min(lastAutoTop, box.scrollTop) || box.scrollTop;
+    if (fromBottom < 30) lastAutoTop = box.scrollTop;
+    updateJumpBtn();
+  }, { passive: true });
+  box.addEventListener("wheel", (e) => { if (e.deltaY < 0) follow = false; }, { passive: true });
+  box.addEventListener("touchstart", () => { touching = true; }, { passive: true });
+  box.addEventListener("touchend", () => { touching = false; }, { passive: true });
+  const b = $("jump-down");
+  if (b) b.onclick = () => { follow = true; box.scrollTo({ top: box.scrollHeight, behavior: "smooth" }); lastAutoTop = box.scrollHeight; setTimeout(updateJumpBtn, 400); };
+}
+
 // The send button is a Stop button only inside the chat that's working; elsewhere it stays Send
 // (so reading another chat can't stop your task by accident).
 function syncSendBtn() {
@@ -440,7 +501,6 @@ function render() {
   syncSendBtn();
   const c = chats[current];
   const box = $("messages");
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   if (!c || !c.messages.length) {
     box.innerHTML = `<div class="welcome"><img src="icon.png" alt=""><h1>Kash Moni AI</h1>
       <div>Your own AI agent. It controls the built-in browser, debugs sites and builds apps.</div>
@@ -479,7 +539,9 @@ function render() {
       }
     } else if (m.role === "assistant") {
       flush(false);
-      if (m.content && m.content.trim()) html += `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
+      if (m.content && m.content.trim()) html += m === typer.msg && typer.shown < m.content.length
+        ? `<div class="msg ai streaming" data-typing="1">${typedHtml(m.content)}</div>`
+        : `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
     } else if (m.role === "artifact") {
       group = group || newGroup();
       group.artifacts.push(m);
@@ -505,26 +567,19 @@ function render() {
   // whole list every 60 ms made the chat flicker and jump on the phone (the streaming
   // bubble re-ran its fade-in on every paint and attachments were decoded again). So keep
   // the finished part of the list untouched and update just the one bubble.
-  const live = box.querySelector(".msg.ai.streaming");
+  const live = box.querySelector(".msg.ai.streaming[data-live]");
   const sameList = lastCommit === html;
   if (sameList) {
-    const now = writing ? renderMarkdown(draft.content + " ▍") : "";
-    if (writing && live) live.innerHTML = now;
-    else if (writing) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming">${now}</div>`);
-    else if (live) live.remove();
+    if (writing && !live) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>`);
+    else if (!writing && live) live.remove();
   } else {
-    box.innerHTML = html + (writing ? `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>` : "");
+    box.innerHTML = html + (writing ? `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>` : "");
     lastCommit = html;
   }
-  // Follow a streaming reply only if you're already at the bottom. If you scroll
-  // up to read older messages while I'm thinking, we leave you where you are. New
-  // messages get a smooth scroll; streamed words arrive every 60 ms and would restart
-  // that animation each time, which looked like the list was sliding under your finger.
-  if (nearBottom) {
-    if (sameList) box.scrollTop = box.scrollHeight;
-    else if (typeof box.scrollTo === "function") box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
-    else box.scrollTop = box.scrollHeight;
-  }
+  if (writing || typer.msg) kickTyping();
+  // Only follow the reply while you're at the bottom; if you scrolled up to read, stay put.
+  if (follow && !touching) { box.scrollTop = box.scrollHeight; lastAutoTop = box.scrollTop; }
+  updateJumpBtn();
   updateChips();
 }
 
@@ -741,6 +796,7 @@ async function send(text) {
   c.updated = Date.now();
   $("input").value = ""; autosize();
   render(); saveChats();
+  follow = true; typer.msg = null; typer.shown = 0;
   $("messages").scrollTop = $("messages").scrollHeight; // jump to your new message
 
   await runChat(c);
@@ -795,8 +851,14 @@ async function runChat(c) {
       onUpdate: () => { c.updated = Date.now(); render(); saveChats(); },
       onStatus: setStatus,
       confirm: confirmAction,
-      onStream: (acc) => { draft = acc; if (acc.content) setStatus("Writing…"); renderSoon(); },
-      onStreamEnd: () => { draft = null; },
+      onStream: (acc) => { if (acc !== draft) typer.shown = 0; draft = acc; if (acc.content) setStatus("Writing…"); renderSoon(); },
+      onStreamEnd: () => {
+        // keep typing out the finished answer smoothly instead of dumping the rest at once
+        const last = c.messages[c.messages.length - 1];
+        if (draft && last && last.role === "assistant" && last.content && last.content === draft.content && typer.shown < last.content.length) typer.msg = last;
+        else { typer.msg = null; typer.shown = 0; }
+        draft = null;
+      },
       localTool,
       onCost: (a, m, u) => { recordCost(a, m, u); c.calls = (c.calls || 0) + 1; updateChips(); },
       beforeStep: async (taskCost) => {
@@ -823,6 +885,7 @@ async function runChat(c) {
     if (PLATFORM.busy) PLATFORM.busy(false);
     fixDangling(c);
     draft = null;
+    if (!typer.msg) typer.shown = 0;
     running = null;
     runChatId = null;
     c.running = false;
@@ -1952,6 +2015,7 @@ window.KMApp = {
 
 function wire() {
   $("btn-browser").onclick = () => native.showBrowser();
+  wireScroll();
   wirePlusMenu();
   wireConnections();
   wireProjects();

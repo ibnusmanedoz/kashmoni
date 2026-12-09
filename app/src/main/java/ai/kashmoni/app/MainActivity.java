@@ -805,7 +805,8 @@ public class MainActivity extends Activity {
                             if (batch.length() > 0) batch.append('\n');
                             batch.append(line);
                             long now = System.currentTimeMillis();
-                            if (now - last > 50 || batch.length() > 8000) {
+                            // send now if 50 ms passed, the batch is big, or nothing more is waiting (don't hold text back)
+                            if (now - last > 50 || batch.length() > 8000 || !br.ready()) {
                                 final String text = batch.toString();
                                 callJs("window.KMNative && KMNative.chunk(" + JSONObject.quote(id) + "," + JSONObject.quote(text) + ")");
                                 batch.setLength(0);
