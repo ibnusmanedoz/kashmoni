@@ -2309,6 +2309,15 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       render();
     }, 60);
   }
+  var mdMemo = /* @__PURE__ */ new WeakMap();
+  var lastCommit = null;
+  function mdOf(m) {
+    const hit = mdMemo.get(m);
+    if (hit && hit.src === m.content) return hit.html;
+    const html = renderMarkdown(m.content || "");
+    mdMemo.set(m, { src: m.content, html });
+    return html;
+  }
   function render() {
     const c = chats[current];
     const box = $("messages");
@@ -2323,6 +2332,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         <button data-s="Build me a simple budget tracker web app (HTML/CSS/JS, saves to localStorage). Test it, then give me the zip and run instructions."><b>Build a small app</b><span>Tested, zipped, ready to run</span></button>
         <button data-s="Search the web for today's top tech news and give me 5 bullet points with links."><b>Search the web</b><span>Today's top tech news</span></button>
       </div></div>`;
+      lastCommit = null;
       updateChips();
       return;
     }
@@ -2333,8 +2343,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     let html = "";
     let group = null;
     const newGroup = () => ({ id: "", steps: [], notes: [], images: [], artifacts: [] });
-    const flush = (live) => {
-      if (group) html += renderWork(group, live) + group.artifacts.map(artifactCard).join("");
+    const flush = (live2) => {
+      if (group) html += renderWork(group, live2) + group.artifacts.map(artifactCard).join("");
       group = null;
     };
     const msgs = c.messages;
@@ -2355,7 +2365,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         }
       } else if (m.role === "assistant") {
         flush(false);
-        if (m.content && m.content.trim()) html += `<div class="msg ai">${renderMarkdown(m.content)}${msgActions(i, "ai")}</div>`;
+        if (m.content && m.content.trim()) html += `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
       } else if (m.role === "artifact") {
         group = group || newGroup();
         group.artifacts.push(m);
@@ -2370,13 +2380,26 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     }
     const writing = !!(running && draft && draft.content);
     flush(!!running && !writing);
-    if (writing) html += `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>`;
     const lastMsg = c.messages[c.messages.length - 1];
     if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
       html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
     if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
-    box.innerHTML = html;
-    if (nearBottom) box.scrollTop = box.scrollHeight;
+    const live = box.querySelector(".msg.ai.streaming");
+    const sameList = lastCommit === html;
+    if (sameList) {
+      const now = writing ? renderMarkdown(draft.content + " ▍") : "";
+      if (writing && live) live.innerHTML = now;
+      else if (writing) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming">${now}</div>`);
+      else if (live) live.remove();
+    } else {
+      box.innerHTML = html + (writing ? `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>` : "");
+      lastCommit = html;
+    }
+    if (nearBottom) {
+      if (sameList) box.scrollTop = box.scrollHeight;
+      else if (typeof box.scrollTo === "function") box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+      else box.scrollTop = box.scrollHeight;
+    }
     updateChips();
   }
   function updatePills() {

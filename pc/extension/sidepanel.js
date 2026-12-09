@@ -292,6 +292,20 @@ function renderSoon() {
   setTimeout(() => { renderQueued = false; render(); }, 60);
 }
 
+// Every paint used to re-render the Markdown of every message in the chat - and a task
+// repaints it for each streamed token and after each tool step. On the phone that is what
+// made typing stutter and drop letters while I was working. The result depends only on the
+// text, so remember it per message (WeakMap: nothing extra gets saved into storage).
+const mdMemo = new WeakMap();
+let lastCommit = null;   // the finished part of the list as it was last painted
+function mdOf(m) {
+  const hit = mdMemo.get(m);
+  if (hit && hit.src === m.content) return hit.html;
+  const html = renderMarkdown(m.content || "");
+  mdMemo.set(m, { src: m.content, html });
+  return html;
+}
+
 function render() {
   const c = chats[current];
   const box = $("messages");
@@ -306,6 +320,7 @@ function render() {
         <button data-s="Build me a simple budget tracker web app (HTML/CSS/JS, saves to localStorage). Test it, then give me the zip and run instructions."><b>Build a small app</b><span>Tested, zipped, ready to run</span></button>
         <button data-s="Search the web for today's top tech news and give me 5 bullet points with links."><b>Search the web</b><span>Today's top tech news</span></button>
       </div></div>`;
+    lastCommit = null;   // nothing rendered yet: next paint must rebuild
     updateChips();
     return;
   }
@@ -333,7 +348,7 @@ function render() {
       }
     } else if (m.role === "assistant") {
       flush(false);
-      if (m.content && m.content.trim()) html += `<div class="msg ai">${renderMarkdown(m.content)}${msgActions(i, "ai")}</div>`;
+      if (m.content && m.content.trim()) html += `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
     } else if (m.role === "artifact") {
       group = group || newGroup();
       group.artifacts.push(m);
@@ -345,15 +360,35 @@ function render() {
   if (running && !group && !(draft && draft.content)) { group = newGroup(); group.id = "w-live"; }
   const writing = !!(running && draft && draft.content);
   flush(!!running && !writing);
-  if (writing) html += `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>`;
   const lastMsg = c.messages[c.messages.length - 1];
   if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
     html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
   if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
-  box.innerHTML = html;
+
+  // While an answer streams in, only that last bubble actually changes. Repainting the
+  // whole list every 60 ms made the chat flicker and jump on the phone (the streaming
+  // bubble re-ran its fade-in on every paint and attachments were decoded again). So keep
+  // the finished part of the list untouched and update just the one bubble.
+  const live = box.querySelector(".msg.ai.streaming");
+  const sameList = lastCommit === html;
+  if (sameList) {
+    const now = writing ? renderMarkdown(draft.content + " ▍") : "";
+    if (writing && live) live.innerHTML = now;
+    else if (writing) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming">${now}</div>`);
+    else if (live) live.remove();
+  } else {
+    box.innerHTML = html + (writing ? `<div class="msg ai streaming">${renderMarkdown(draft.content + " ▍")}</div>` : "");
+    lastCommit = html;
+  }
   // Follow a streaming reply only if you're already at the bottom. If you scroll
-  // up to read older messages while I'm thinking, we leave you where you are.
-  if (nearBottom) box.scrollTop = box.scrollHeight;
+  // up to read older messages while I'm thinking, we leave you where you are. New
+  // messages get a smooth scroll; streamed words arrive every 60 ms and would restart
+  // that animation each time, which looked like the list was sliding under your finger.
+  if (nearBottom) {
+    if (sameList) box.scrollTop = box.scrollHeight;
+    else if (typeof box.scrollTo === "function") box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+    else box.scrollTop = box.scrollHeight;
+  }
   updateChips();
 }
 
