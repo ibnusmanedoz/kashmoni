@@ -214,6 +214,19 @@ tr:last-child td { border-bottom: 0; }
 .wstep > summary::-webkit-details-marker { display: none; }
 .wstep > summary:hover { background: var(--surface); }
 .wstep .mark { display: inline-block; width: 18px; color: var(--accent); font-weight: 700; }
+/* live progress while a task runs */
+.live-steps { display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; padding: 2px 0; }
+.live-steps .lrow { display: flex; align-items: center; gap: 10px; padding: 3px 2px; color: var(--muted); min-width: 0; }
+.live-steps .lrow:last-child { animation: lrowIn .2s var(--ease); }
+.live-steps .lrow .lt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-steps .lrow.now { color: var(--text); }
+.live-steps .lrow.now .lt { background: linear-gradient(90deg, var(--text) 0%, var(--muted) 50%, var(--text) 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: lshimmer 2s linear infinite; }
+.live-steps .lm { width: 15px; text-align: center; color: var(--accent); font-weight: 700; flex: none; font-size: 12px; }
+.live-steps .lrow.err .lm { color: var(--danger); }
+.live-steps .lmore { color: var(--subtle); font-size: 12px; padding: 0 2px 2px 27px; }
+.live-steps .wnote { color: var(--text-2); margin: 2px 0 4px; }
+@keyframes lrowIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes lshimmer { to { background-position: -200% 0; } }
 .wstep.err .mark { color: var(--danger); }
 .wstep.pending .mark { color: var(--warn); }
 .wstep pre { margin: 4px 4px 8px 22px; padding: 10px; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); max-height: 240px; overflow: auto; white-space: pre-wrap; font: 11.5px/1.5 var(--mono); color: var(--code-text); }

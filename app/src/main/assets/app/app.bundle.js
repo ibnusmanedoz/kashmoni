@@ -2234,8 +2234,22 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       return {};
     }
   }
+  function renderLive(group) {
+    const steps = group.steps;
+    const SHOW = 6;
+    const hidden = Math.max(0, steps.length - SHOW);
+    const rows = steps.slice(-SHOW).map((x) => {
+      const st = !x.result ? "now" : /^Error:/.test(x.result.content) ? "err" : "ok";
+      const mark = st === "now" ? '<span class="spin"></span>' : `<span class="lm">${st === "ok" ? "✓" : "✗"}</span>`;
+      return `<div class="lrow ${st}">${mark}<span class="lt">${escapeHtml(stepLabel(x.name, x.args))}${st === "now" ? "…" : ""}</span></div>`;
+    });
+    if (!steps.some((x) => !x.result)) rows.push(`<div class="lrow now" id="w-live-now"><span class="spin"></span><span class="lt">${escapeHtml(liveStatus)}</span></div>`);
+    const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}</div>`).join("");
+    return `<div class="live-steps" data-id="${group.id}">${notes}${hidden ? `<div class="lmore">${hidden} earlier step${hidden > 1 ? "s" : ""}</div>` : ""}${rows.join("")}</div>`;
+  }
   function renderWork(group, live) {
     const steps = group.steps;
+    if (live) return renderLive(group);
     if (!steps.length && !group.notes.length) return "";
     const done = steps.filter((x) => x.result).length;
     const errors = steps.filter((x) => x.result && /^Error:/.test(x.result.content)).length;
@@ -2745,8 +2759,14 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     $("chip-cost").title = c ? `This chat: $${cost.toFixed(4)} = ₦${naira(cost)} (@ ₦${ngnRate()}/$1) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens` : "";
     updatePills();
   }
+  var liveStatus = "Thinking…";
   function setStatus(t) {
     $("status-line").textContent = t;
+    if (running && /…$/.test(t) && !/^Running /.test(t)) {
+      liveStatus = /^Working… \(step/.test(t) ? "Thinking…" : t;
+      const row = document.querySelector("#w-live-now .lt");
+      if (row) row.textContent = liveStatus;
+    }
   }
   function confirmAction(text) {
     return new Promise((resolve) => {
@@ -2845,6 +2865,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     const model = currentModel();
     running = new AbortController();
     runChatId = c.id;
+    liveStatus = "Thinking…";
     c.running = true;
     c.interrupted = false;
     saveChats();

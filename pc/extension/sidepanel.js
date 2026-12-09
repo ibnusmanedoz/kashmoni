@@ -191,8 +191,25 @@ function parseArgs(call) { try { return JSON.parse(call.function.arguments || "{
 
 // Each turn's tool work is shown as ONE block: a single live line while running,
 // "Worked · N steps" when finished. Tap it to see every step and its result.
+// While a task runs: an open, live list of what's happening, like Claude's own progress
+// (finished steps ticked, the current one with a spinner). When it finishes it folds into "Worked · N steps".
+function renderLive(group) {
+  const steps = group.steps;
+  const SHOW = 6;
+  const hidden = Math.max(0, steps.length - SHOW);
+  const rows = steps.slice(-SHOW).map((x) => {
+    const st = !x.result ? "now" : /^Error:/.test(x.result.content) ? "err" : "ok";
+    const mark = st === "now" ? '<span class="spin"></span>' : `<span class="lm">${st === "ok" ? "✓" : "✗"}</span>`;
+    return `<div class="lrow ${st}">${mark}<span class="lt">${escapeHtml(stepLabel(x.name, x.args))}${st === "now" ? "…" : ""}</span></div>`;
+  });
+  if (!steps.some((x) => !x.result)) rows.push(`<div class="lrow now" id="w-live-now"><span class="spin"></span><span class="lt">${escapeHtml(liveStatus)}</span></div>`);
+  const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}</div>`).join("");
+  return `<div class="live-steps" data-id="${group.id}">${notes}${hidden ? `<div class="lmore">${hidden} earlier step${hidden > 1 ? "s" : ""}</div>` : ""}${rows.join("")}</div>`;
+}
+
 function renderWork(group, live) {
   const steps = group.steps;
+  if (live) return renderLive(group);
   if (!steps.length && !group.notes.length) return "";
   const done = steps.filter((x) => x.result).length;
   const errors = steps.filter((x) => x.result && /^Error:/.test(x.result.content)).length;
@@ -661,7 +678,15 @@ function updateChips() {
   updatePills();
 }
 
-function setStatus(t) { $("status-line").textContent = t; }
+let liveStatus = "Thinking…";
+function setStatus(t) {
+  $("status-line").textContent = t;
+  if (running && /…$/.test(t) && !/^Running /.test(t)) { // thinking/summarising/working… → shown in the chat's live progress row
+    liveStatus = /^Working… \(step/.test(t) ? "Thinking…" : t;
+    const row = document.querySelector("#w-live-now .lt");
+    if (row) row.textContent = liveStatus;
+  }
+}
 
 // ------------------------------------------------------------------ confirm
 function confirmAction(text) {
@@ -739,6 +764,7 @@ async function runChat(c) {
   const model = currentModel();
   running = new AbortController();
   runChatId = c.id;
+  liveStatus = "Thinking…";
   c.running = true; c.interrupted = false; saveChats(); renderHistory();
   render();
   $("btn-send").classList.add("stop"); $("btn-send").innerHTML = ICON.stop; $("btn-send").title = "Stop";
