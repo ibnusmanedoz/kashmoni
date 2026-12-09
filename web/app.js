@@ -94,6 +94,7 @@ let settings = { ...DEFAULTS };
 let chats = {};          // id -> chat
 let current = null;      // chat id
 let running = null;      // AbortController
+let runChatId = null;    // which chat the running task belongs to (you can read other chats meanwhile)
 let helperOk = false;
 let draft = null;          // the answer being streamed right now
 let pendingFiles = [];     // attachments waiting to be sent
@@ -325,7 +326,17 @@ function mdOf(m) {
   return html;
 }
 
+// The send button is a Stop button only inside the chat that's working; elsewhere it stays Send
+// (so reading another chat can't stop your task by accident).
+function syncSendBtn() {
+  const stop = !!running && current === runChatId;
+  const b = $("btn-send");
+  if (b.classList.contains("stop") === stop) return;
+  b.classList.toggle("stop", stop); b.innerHTML = stop ? ICON.stop : ICON.send; b.title = stop ? "Stop" : "Send";
+}
+
 function render() {
+  syncSendBtn();
   const c = chats[current];
   const box = $("messages");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
@@ -376,10 +387,15 @@ function render() {
       html += `<div class="err-box">⚠ ${escapeHtml(m.content)}</div>`;
     }
   }
-  if (running && !group && !(draft && draft.content)) { group = newGroup(); group.id = "w-live"; }
-  const writing = !!(running && draft && draft.content);
-  flush(!!running && !writing);
+  const here = !!running && c.id === runChatId;   // is the running task in THIS chat?
+  if (here && !group && !(draft && draft.content)) { group = newGroup(); group.id = "w-live"; }
+  const writing = !!(here && draft && draft.content);
+  flush(here && !writing);
   const lastMsg = c.messages[c.messages.length - 1];
+  if (running && !here) {
+    const rc = chats[runChatId];
+    html += `<div class="resume"><button class="btn ghost" data-goto-running="1">⏳ Working in “${escapeHtml(rc ? rc.title || "another chat" : "another chat")}” · tap to watch</button></div>`;
+  }
   if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
     html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
   if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
@@ -598,6 +614,7 @@ function confirmAction(text) {
 // ------------------------------------------------------------------ send
 async function send(text) {
   text = (text || "").trim();
+  if (running && current !== runChatId) { setStatus("A task is still running in another chat. Wait for it, or open it and stop it."); return; }
   if ((!text && !pendingFiles.length) || running) return;
   if (pendingFiles.some((f) => f.loading)) { setStatus("Still reading your files…"); return; }
   if (!settings.apiKey) { openSettings(); $("s-key-result").textContent = "Add your OpenRouter API key first."; $("s-key-result").className = "hint bad"; return; }
@@ -656,7 +673,8 @@ async function runChat(c) {
   stopSpeaking();
   const model = currentModel();
   running = new AbortController();
-  c.running = true; c.interrupted = false; saveChats();
+  runChatId = c.id;
+  c.running = true; c.interrupted = false; saveChats(); renderHistory();
   render();
   $("btn-send").classList.add("stop"); $("btn-send").innerHTML = ICON.stop; $("btn-send").title = "Stop";
   if (PLATFORM.busy) PLATFORM.busy(true);
@@ -696,7 +714,10 @@ async function runChat(c) {
     fixDangling(c);
     draft = null;
     running = null;
+    runChatId = null;
     c.running = false;
+    if (current !== c.id) setStatus(`Finished in “${c.title || "chat"}”`);
+    renderHistory();
     $("btn-send").classList.remove("stop"); $("btn-send").innerHTML = ICON.send; $("btn-send").title = "Send";
     $("confirm-bar").classList.add("hidden");
     render(); saveChats();
@@ -1308,7 +1329,7 @@ function renderHistory() {
     const g = dayBucket(c.updated);
     if (g !== last) { html += `<div class="h-group">${escapeHtml(g)}</div>`; last = g; }
     const proj = (all || q) && c.project ? `<div class="d">${escapeHtml(projName(c.project))}</div>` : "";
-    html += `<div class="h-item ${c.id === current ? "active" : ""}" data-id="${c.id}" title="${escapeHtml(c.title)}">
+    html += `<div class="h-item ${c.id === current ? "active" : ""}${running && c.id === runChatId ? " busy" : ""}" data-id="${c.id}" title="${escapeHtml(c.title)}">
       <div class="t"><div>${escapeHtml(c.title)}</div>${proj}</div>
       <button data-del="${c.id}" title="Delete">${ICON.trash}</button>
     </div>`;
@@ -1878,8 +1899,8 @@ function wire() {
   $("input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); send($("input").value); }
   });
-  $("btn-send").onclick = () => (running ? running.abort() : send($("input").value));
-  const newChat = () => { if (running) return; current = null; render(); saveChats(); renderHistory(); if (!isDocked()) closeHistory(); $("input").focus(); };
+  $("btn-send").onclick = () => (running && current === runChatId ? running.abort() : send($("input").value));
+  const newChat = () => { current = null; render(); saveChats(); renderHistory(); if (!isDocked()) closeHistory(); $("input").focus(); };
   $("btn-new").onclick = newChat;
   $("drawer-new").onclick = newChat;
   $("btn-history").onclick = openHistory;
@@ -1910,13 +1931,13 @@ function wire() {
   $("history-list").onclick = (e) => {
     const del = e.target.closest("[data-del]");
     if (del) {
-      if (running && del.dataset.del === current) return;
+      if (running && del.dataset.del === runChatId) { setStatus("That chat is still working. Stop it first."); return; }
       delete chats[del.dataset.del];
       if (current === del.dataset.del) current = null;
       saveChats(); renderHistory(); render(); return;
     }
     const item = e.target.closest(".h-item");
-    if (item && !running) { current = item.dataset.id; saveChats(); render(); renderHistory(); if (!isDocked()) closeHistory(); $("messages").scrollTop = 1e9; }
+    if (item) { current = item.dataset.id; saveChats(); render(); renderHistory(); if (!isDocked()) closeHistory(); $("messages").scrollTop = 1e9; }
   };
   $("messages").addEventListener("click", (e) => {
     const o3 = e.target.closest("[data-open3d]"), gl = e.target.closest("[data-glb]"), cd = e.target.closest("[data-code3d]");
@@ -1930,6 +1951,10 @@ function wire() {
     if (pv) { const a = findArtifact(pv.dataset.preview); if (a) openDocument(a); return; }
     const pvu = e.target.closest("[data-preview-url]");
     if (pvu) { openDocument({ kind: "doc", url: pvu.dataset.previewUrl, title: pvu.dataset.previewTitle }); return; }
+    if (e.target.closest("[data-goto-running]")) {
+      if (runChatId && chats[runChatId]) { current = runChatId; saveChats(); render(); renderHistory(); $("messages").scrollTop = 1e9; }
+      return;
+    }
     if (e.target.closest("[data-retry]")) {
       const c = chats[current];
       if (c && !running) {

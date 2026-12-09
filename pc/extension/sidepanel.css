@@ -373,6 +373,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 .h-item { display: flex; align-items: center; gap: 10px; border-radius: var(--r-sm); padding: 10px 10px; cursor: pointer; transition: background .12s var(--ease); }
 .h-item:hover { background: var(--surface); }
 .h-item.active { background: var(--accent-soft); }
+.h-item.busy .t div:first-child::after { content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 7px; vertical-align: -1px;
+  border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: kmspin .8s linear infinite; }
+@keyframes kmspin { to { transform: rotate(360deg); } }
 .h-item .t { flex: 1; min-width: 0; }
 .h-item .t div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .h-item .d { font-size: 11.5px; color: var(--subtle); margin-top: 1px; }

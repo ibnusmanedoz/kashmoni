@@ -1030,8 +1030,16 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 - Workspace tools: ${helperOk2 ? "AVAILABLE." : "NOT CONNECTED right now (the helper is not running). If the user wants an app built, tell them to start kashmoni_helper.py and check Settings."} A project folder ${platform.workspaceWhere || "on the user's computer"} where you can write files, run commands, start servers, and zip finished projects.
 - Documents: preview_document opens any workspace file in a preview the user can actually look at (PDF pages as images with zoom, Word/Excel/PowerPoint text, CSV tables, Markdown, code, images, zip listings) and gives you the document's text to work with. Call it yourself, without being asked, right after you create a document (PDF, .docx, .xlsx, .csv, .md) so the user can see what you made - and whenever they ask to preview, show, open or read a file they attached or that is in the workspace.
 
+## How to write replies
+- Lead with the answer in the first sentence. No preamble ("Great question", "Sure!", "Certainly"), no restating the question, no closing filler ("Hope this helps", "Let me know if...").
+- Match length to the question: a simple question gets 1-3 sentences; an explanation gets 2-4 short paragraphs; only go longer when the user asks or the task truly needs it. The user often reads on a phone.
+- Write in plain, warm, natural sentences, like a knowledgeable friend. Prose by default; use a list only when the content really is a list (steps, options, a checklist), keep lists short, and don't turn every answer into headings and bullets.
+- Use **bold** sparingly for the few words that matter. Use headings only in long answers. Code, commands and file names go in code formatting.
+- Be honest and specific: give real numbers, say plainly when you're unsure or something failed, and give your recommendation when asked instead of listing everything.
+- After a task, report the outcome in a few lines: what you made or changed, where it is, and one useful next step if there is one. Don't recap every step you took.
+- When you must ask the user something, ask one clear question at the end.
+
 ## How to work
-- Be direct and concise. Lead with the answer. Use short Markdown (lists, code blocks).
 - For tasks, act - don't just describe. Use tools step by step, check results, fix problems yourself.
 - Prefer read_page over screenshot (cheaper). Use screenshot when layout/visuals matter.
 - Element numbers from read_page change when the page changes: call read_page again after navigation or big updates.
@@ -2030,6 +2038,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   var chats = {};
   var current = null;
   var running = null;
+  var runChatId = null;
   var helperOk = false;
   var draft = null;
   var pendingFiles = [];
@@ -2318,7 +2327,16 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     mdMemo.set(m, { src: m.content, html });
     return html;
   }
+  function syncSendBtn() {
+    const stop = !!running && current === runChatId;
+    const b = $("btn-send");
+    if (b.classList.contains("stop") === stop) return;
+    b.classList.toggle("stop", stop);
+    b.innerHTML = stop ? ICON.stop : ICON.send;
+    b.title = stop ? "Stop" : "Send";
+  }
   function render() {
+    syncSendBtn();
     const c = chats[current];
     const box = $("messages");
     const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
@@ -2374,13 +2392,18 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         html += `<div class="err-box">⚠ ${escapeHtml(m.content)}</div>`;
       }
     }
-    if (running && !group && !(draft && draft.content)) {
+    const here = !!running && c.id === runChatId;
+    if (here && !group && !(draft && draft.content)) {
       group = newGroup();
       group.id = "w-live";
     }
-    const writing = !!(running && draft && draft.content);
-    flush(!!running && !writing);
+    const writing = !!(here && draft && draft.content);
+    flush(here && !writing);
     const lastMsg = c.messages[c.messages.length - 1];
+    if (running && !here) {
+      const rc = chats[runChatId];
+      html += `<div class="resume"><button class="btn ghost" data-goto-running="1">⏳ Working in “${escapeHtml(rc ? rc.title || "another chat" : "another chat")}” · tap to watch</button></div>`;
+    }
     if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
       html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
     if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
@@ -2627,6 +2650,10 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   }
   async function send(text) {
     text = (text || "").trim();
+    if (running && current !== runChatId) {
+      setStatus("A task is still running in another chat. Wait for it, or open it and stop it.");
+      return;
+    }
     if (!text && !pendingFiles.length || running) return;
     if (pendingFiles.some((f) => f.loading)) {
       setStatus("Still reading your files…");
@@ -2702,9 +2729,11 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     stopSpeaking();
     const model = currentModel();
     running = new AbortController();
+    runChatId = c.id;
     c.running = true;
     c.interrupted = false;
     saveChats();
+    renderHistory();
     render();
     $("btn-send").classList.add("stop");
     $("btn-send").innerHTML = ICON.stop;
@@ -2765,7 +2794,10 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       fixDangling(c);
       draft = null;
       running = null;
+      runChatId = null;
       c.running = false;
+      if (current !== c.id) setStatus(`Finished in “${c.title || "chat"}”`);
+      renderHistory();
       $("btn-send").classList.remove("stop");
       $("btn-send").innerHTML = ICON.send;
       $("btn-send").title = "Send";
@@ -3545,7 +3577,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         last = g;
       }
       const proj = (all || q) && c.project ? `<div class="d">${escapeHtml(projName(c.project))}</div>` : "";
-      html += `<div class="h-item ${c.id === current ? "active" : ""}" data-id="${c.id}" title="${escapeHtml(c.title)}">
+      html += `<div class="h-item ${c.id === current ? "active" : ""}${running && c.id === runChatId ? " busy" : ""}" data-id="${c.id}" title="${escapeHtml(c.title)}">
       <div class="t"><div>${escapeHtml(c.title)}</div>${proj}</div>
       <button data-del="${c.id}" title="Delete">${ICON.trash}</button>
     </div>`;
@@ -4335,9 +4367,8 @@ Fix the code and call create_3d_model again.`;
         send($("input").value);
       }
     });
-    $("btn-send").onclick = () => running ? running.abort() : send($("input").value);
+    $("btn-send").onclick = () => running && current === runChatId ? running.abort() : send($("input").value);
     const newChat = () => {
-      if (running) return;
       current = null;
       render();
       saveChats();
@@ -4397,7 +4428,10 @@ Fix the code and call create_3d_model again.`;
     $("history-list").onclick = (e) => {
       const del = e.target.closest("[data-del]");
       if (del) {
-        if (running && del.dataset.del === current) return;
+        if (running && del.dataset.del === runChatId) {
+          setStatus("That chat is still working. Stop it first.");
+          return;
+        }
         delete chats[del.dataset.del];
         if (current === del.dataset.del) current = null;
         saveChats();
@@ -4406,7 +4440,7 @@ Fix the code and call create_3d_model again.`;
         return;
       }
       const item = e.target.closest(".h-item");
-      if (item && !running) {
+      if (item) {
         current = item.dataset.id;
         saveChats();
         render();
@@ -4455,6 +4489,16 @@ Fix the code and call create_3d_model again.`;
       const pvu = e.target.closest("[data-preview-url]");
       if (pvu) {
         openDocument({ kind: "doc", url: pvu.dataset.previewUrl, title: pvu.dataset.previewTitle });
+        return;
+      }
+      if (e.target.closest("[data-goto-running]")) {
+        if (runChatId && chats[runChatId]) {
+          current = runChatId;
+          saveChats();
+          render();
+          renderHistory();
+          $("messages").scrollTop = 1e9;
+        }
         return;
       }
       if (e.target.closest("[data-retry]")) {
