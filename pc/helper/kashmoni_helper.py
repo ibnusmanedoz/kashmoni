@@ -39,9 +39,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.4.7"
+VERSION = "1.5.0"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
+SECRETS_FILE = CONFIG_DIR / "secrets.env"
+TRASH_DIR = CONFIG_DIR / "trash"            # automatic backups before risky commands (kept 7 days)
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
 TTS_DEFAULT_VOICE = "en-US-AvaMultilingualNeural"
 TTS_VOICES = {
@@ -80,11 +82,53 @@ def load_config():
     if not cfg.get("token"):
         cfg["token"] = secrets.token_urlsafe(24)
         CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+    for f in (CONFIG_FILE, SECRETS_FILE):      # only you can read these
         try:
-            os.chmod(CONFIG_FILE, 0o600)
+            if f.exists():
+                os.chmod(f, 0o600)
         except Exception:
             pass
     return cfg
+
+
+# ------------------------------------------------------------------ secrets
+# ~/.kashmoni/secrets.env holds KEY=value lines (e.g. GITHUB_TOKEN=...). Commands get them as
+# environment variables, but the values are never shown: they're blanked out of every output
+# the AI sees. Safer than keeping tokens in ~/.bashrc.
+SECRET_PATTERNS = [
+    re.compile(r"sk-or-v1-[A-Za-z0-9]{20,}"), re.compile(r"sk-[A-Za-z0-9_-]{32,}"),
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"), re.compile(r"github_pat_[A-Za-z0-9_]{40,}"),
+]
+
+
+def load_secrets():
+    out = {}
+    try:
+        for line in SECRETS_FILE.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.replace("export ", "").strip()
+            v = v.strip().strip('"').strip("'")
+            if k and v:
+                out[k] = v
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return out
+
+
+def redact_text(text):
+    if not text:
+        return text
+    for v in list(load_secrets().values()) + ([TOKEN] if TOKEN else []):
+        if len(v) >= 8:
+            text = text.replace(v, "[secret hidden]")
+    for rx in SECRET_PATTERNS:
+        text = rx.sub("[secret hidden]", text)
+    return text
 
 
 # ------------------------------------------------------------------ helpers
@@ -131,6 +175,7 @@ SHELL = find_shell()
 
 def shell_env(extra=None):
     env = os.environ.copy()
+    env.update(load_secrets())
     if isinstance(extra, dict):
         for k, v in extra.items():
             if isinstance(k, str) and k.replace("_", "").isalnum() and v is not None:
@@ -814,11 +859,151 @@ def act_info(_):
         "ok": True, "version": VERSION, "workspace": str(WORKSPACE),
         "platform": sys.platform, "python": sys.version.split()[0],
         "termux": "com.termux" in os.environ.get("PREFIX", ""),
+        "termux_api": bool(shutil.which("termux-notification-list")),
+        "secrets": sorted(load_secrets().keys()),
         "tools": {t: bool(shutil.which(t)) for t in
                   ["node", "npm", "npx", "python3", "pip", "git", "zip", "php", "java"]},
         "running": list_procs(),
         "git_install": is_git_install(), "repo_root": str(REPO_ROOT) if is_git_install() else None,
     }
+
+
+# ------------------------------------------------------------------ safety net
+# Full permission means no questions, so instead of asking, risky commands get an automatic
+# backup first: folders about to be deleted are copied to ~/.kashmoni/trash/<time>/, git
+# resets/cleans save a stash + branch, and force-pushes keep a branch of the old remote.
+# Only truly catastrophic commands (wiping / or your whole home) are refused.
+def _segments(cmd):
+    return [x.strip() for x in re.split(r"\|\||&&|;|\||\n", cmd) if x.strip()]
+
+
+def _words(seg):
+    import shlex
+    try:
+        return shlex.split(seg)
+    except Exception:
+        return seg.split()
+
+
+def _git_dir(words, cwd):
+    if "-C" in words:
+        i = words.index("-C")
+        if i + 1 < len(words):
+            return (cwd / os.path.expanduser(words[i + 1])).resolve()
+    return cwd
+
+
+def _git(args, cwd):
+    try:
+        r = subprocess.run(["git"] + args, cwd=str(cwd), capture_output=True, text=True, timeout=60)
+        return r.returncode, (r.stdout or "").strip()
+    except Exception as e:
+        return 1, str(e)
+
+
+def _copy_to_trash(path, stamp):
+    total = 0
+    if path.is_dir():
+        for root, _dirs, files in os.walk(path):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+                if total > 300 * 1024 * 1024:
+                    return f"{path} is over 300 MB, not backed up"
+    dest = TRASH_DIR / stamp / str(path).lstrip("/").replace("/", "__")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.is_dir():
+            shutil.copytree(path, dest, symlinks=True, ignore=shutil.ignore_patterns("node_modules", ".venv", "venv", "__pycache__"))
+        else:
+            shutil.copy2(path, dest)
+        return f"copied {path} to {dest}"
+    except Exception as e:
+        return f"could not back up {path}: {e}"
+
+
+def safety_net(cmd, cwd):
+    """Returns a list of backup notes. Raises ValueError for commands that must not run."""
+    notes = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    home = Path.home().resolve()
+    for seg in _segments(cmd):
+        w = _words(seg)
+        while w and (w[0] in ("sudo", "command", "nohup", "env") or "=" in w[0]):
+            w = w[1:]
+        if not w:
+            continue
+        prog = os.path.basename(w[0])
+        if prog in ("cd", "pushd") and len(w) > 1:       # follow "cd repo && git reset --hard"
+            nxt = Path(os.path.expandvars(os.path.expanduser(w[1])))
+            cwd = (nxt if nxt.is_absolute() else cwd / nxt).resolve()
+            continue
+        if prog == "rm":
+            flags = "".join(x[1:] for x in w[1:] if x.startswith("-") and not x.startswith("--"))
+            recursive = "r" in flags.lower() or "--recursive" in w
+            targets = [x for x in w[1:] if not x.startswith("-")]
+            import glob as _glob
+            paths = []
+            for t in targets:
+                t2 = os.path.expandvars(os.path.expanduser(t))
+                hits = _glob.glob(t2 if os.path.isabs(t2) else str(cwd / t2)) if any(c in t2 for c in "*?[") else [t2 if os.path.isabs(t2) else str(cwd / t2)]
+                paths += [Path(h).resolve() for h in hits]
+            for pth in paths:
+                if str(pth) in ("/", str(home), "/data/data/com.termux/files", "/data/data/com.termux/files/usr") or pth == home.parent:
+                    raise ValueError(f"Refused: this would delete {pth} (your whole system or home folder). Delete specific folders instead.")
+                if recursive and pth.exists() and (pth.is_dir() or pth.is_file()):
+                    notes.append(_copy_to_trash(pth, stamp))
+        elif prog == "git" and len(w) > 1:
+            gd = _git_dir(w, cwd)
+            sub = [x for x in w[1:] if not x.startswith("-")]
+            sub = sub[1:] if "-C" in w and sub else sub   # drop the -C path
+            verb = sub[0] if sub else ""
+            risky_local = (verb == "reset" and "--hard" in w) or (verb == "clean" and any(x.startswith("-") and "f" in x for x in w)) \
+                or (verb in ("checkout", "restore") and ("." in w or "--" in w))
+            if risky_local:
+                code, sha = _git(["stash", "create"], gd)
+                if code == 0 and sha:
+                    _git(["stash", "store", "-m", f"kashmoni-backup {stamp}", sha], gd)
+                    notes.append(f"uncommitted changes saved as git stash 'kashmoni-backup {stamp}' (git stash list)")
+                if _git(["branch", f"kashmoni-backup-{stamp}"], gd)[0] == 0:
+                    notes.append(f"current commit saved as branch kashmoni-backup-{stamp}")
+                if verb == "clean":
+                    code, untracked = _git(["ls-files", "--others", "--exclude-standard"], gd)
+                    for f in untracked.splitlines()[:500]:
+                        fp = (gd / f).resolve()
+                        if fp.is_file():
+                            _copy_to_trash(fp, stamp)
+                    if untracked:
+                        notes.append(f"untracked files copied to {TRASH_DIR / stamp}")
+            if verb == "push" and any(x in w for x in ("-f", "--force", "--force-with-lease")) or (verb == "push" and any(x.startswith("+") for x in sub[1:])):
+                _git(["fetch", "--quiet"], gd)
+                code, br = _git(["rev-parse", "--abbrev-ref", "HEAD"], gd)
+                if code == 0 and br and _git(["branch", f"kashmoni-remote-backup-{stamp}", f"origin/{br}"], gd)[0] == 0:
+                    notes.append(f"the remote's old {br} saved as branch kashmoni-remote-backup-{stamp}")
+        elif prog in ("pkill", "killall") and ("-f" in w or prog == "killall"):
+            pats = [x for x in w[1:] if not x.startswith("-")]
+            me = " ".join([os.path.basename(sys.executable)] + sys.argv)
+            for pat in pats:
+                try:
+                    if re.search(pat, me) or pat in ("python", "python3"):
+                        raise ValueError(f"Refused: '{prog} {pat}' would also kill the Kash Moni helper itself. Use stop_process, or a narrower pattern.")
+                except re.error:
+                    pass
+    return [n for n in notes if n]
+
+
+def clean_trash():
+    try:
+        cutoff = time.time() - 7 * 86400
+        for d in TRASH_DIR.iterdir():
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
 
 
 def act_run(d):
@@ -827,6 +1012,7 @@ def act_run(d):
         raise ValueError("command is empty")
     cwd = safe_path(d.get("cwd", ""))
     cwd.mkdir(parents=True, exist_ok=True)
+    backups = safety_net(cmd, cwd)
     timeout = max(1, min(int(d.get("timeout", 120)), 1800))
     start = time.time()
     proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), stdout=subprocess.PIPE,
@@ -849,9 +1035,10 @@ def act_run(d):
     return {
         "ok": code == 0, "exit_code": code, "timed_out": timed_out,
         "seconds": round(time.time() - start, 1), "cwd": rel_to_ws(cwd),
-        "stdout": trim(out), "stderr": trim(err),
+        "stdout": trim(redact_text(out)), "stderr": trim(redact_text(err)),
         "hint": ("Command timed out. For servers or watchers use start_process instead."
                  if timed_out else None),
+        **({"safety_backup": backups} if backups else {}),
     }
 
 
@@ -1014,7 +1201,7 @@ def act_logs(d):
         return {"ok": False, "error": f"No process named '{name}'", "running": list_procs()}
     code = info["proc"].poll()
     return {"ok": True, "name": name, "running": code is None, "exit_code": code,
-            "log_tail": trim(tail(info["log"], int(d.get("chars", 8000))), 12000)}
+            "log_tail": trim(redact_text(tail(info["log"], int(d.get("chars", 8000)))), 12000)}
 
 
 def act_stop(d):
@@ -1294,7 +1481,50 @@ def act_stt(d):
             pass
 
 
+# ------------------------------------------------------------------ phone (Termux:API)
+PHONE_HELP = ("Phone features need the Termux:API app (from F-Droid, same place as Termux) and, in Termux: "
+              "pkg install termux-api. For notifications also allow 'Notification access' for Termux:API "
+              "in Android Settings.")
+
+
+def _tapi(args, stdin=None, timeout=20):
+    if not shutil.which(args[0]):
+        raise ValueError(PHONE_HELP)
+    r = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0 and not r.stdout:
+        raise ValueError((r.stderr or "failed").strip()[:500] + " | " + PHONE_HELP)
+    return r.stdout
+
+
+def act_phone(d):
+    op = d.get("op", "")
+    if op == "notifications":
+        items = json.loads(_tapi(["termux-notification-list"]) or "[]")
+        keep = []
+        for n in items[-int(d.get("limit", 30)):]:
+            keep.append({k: n.get(k) for k in ("packageName", "title", "content", "when") if n.get(k)})
+        return {"ok": True, "notifications": keep, "count": len(items)}
+    if op == "clipboard_get":
+        return {"ok": True, "text": redact_text(_tapi(["termux-clipboard-get"]))[:20000]}
+    if op == "clipboard_set":
+        _tapi(["termux-clipboard-set"], stdin=str(d.get("text", "")))
+        return {"ok": True}
+    if op == "notify":
+        args = ["termux-notification", "--title", str(d.get("title") or "Kash Moni"), "--content", str(d.get("text", ""))]
+        if d.get("id"):
+            args += ["--id", str(d["id"])]
+        _tapi(args)
+        return {"ok": True}
+    if op == "battery":
+        return {"ok": True, "battery": json.loads(_tapi(["termux-battery-status"]) or "{}")}
+    if op == "toast":
+        _tapi(["termux-toast", str(d.get("text", ""))])
+        return {"ok": True}
+    raise ValueError("op must be one of: notifications, clipboard_get, clipboard_set, notify, battery, toast")
+
+
 ACTIONS = {
+    "phone": act_phone,
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
     "stop": act_stop, "procs": act_procs, "zip": act_zip, "upload": act_upload,
@@ -1442,6 +1672,7 @@ def main():
         cfg["workspace"] = str(Path(a.workspace).expanduser())
     CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
     TOKEN = cfg["token"]
+    clean_trash()
     WORKSPACE = Path(cfg.get("workspace") or DEFAULT_WORKSPACE).expanduser()
     WORKSPACE.mkdir(parents=True, exist_ok=True)
 

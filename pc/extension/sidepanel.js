@@ -169,6 +169,7 @@ function stepLabel(name, a = {}) {
     case "process_logs": return "Checking the server output";
     case "stop_process": return "Stopping the server";
     case "zip_project": return `Zipping ${cut(a.path, 30)}`;
+    case "phone": return { notifications: "Reading phone notifications", clipboard_get: "Reading the clipboard", clipboard_set: "Copying to the clipboard", notify: "Sending a phone notification", battery: "Checking the battery", toast: "Showing a message" }[a.op] || "Using the phone";
     case "preview_document": return `Opening a preview of ${cut(a.path, 30)}`;
     case "call_api": return `${a.connection}: ${a.method || "GET"} ${cut(a.path, 30)}`;
     case "generate_image": return `Creating an image: ${cut(a.prompt, 34)}`;

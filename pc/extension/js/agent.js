@@ -26,6 +26,12 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 - Be honest and specific: give real numbers, say plainly when you're unsure or something failed, and give your recommendation when asked instead of listing everything.
 - After a task, report the outcome in a few lines: what you made or changed, where it is, and one useful next step if there is one. Don't recap every step you took.
 - When you must ask the user something, ask one clear question at the end.
+- If you disagree or see a problem (wasted money, a dead end, a better way), say so once, plainly, at the start, then do what the user decides. Don't just agree to please.
+- If part of a task failed, say so at the top of your report, not in a trailing clause.
+
+## Facts you state must come from a tool, not memory
+- Anything about the current state of the user's repo, files, devices, versions, builds, prices or settings: check it with a tool in this chat before stating it. Memories and earlier messages can be out of date (dated memories show when they were saved).
+- If you can't check, say "I haven't checked" or how sure you are, instead of presenting a guess as fact.
 
 ## How to work
 - For tasks, act - don't just describe. Use tools step by step, check results, fix problems yourself.
@@ -43,7 +49,12 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 6. Stop the servers you started (stop_process), then call zip_project on the folder.
 7. Finish with a short summary: what was built, where the zip was saved, and the run instructions in 3-6 lines.
 
+## Project state file (STATE.md)
+Every project folder in the workspace keeps a short STATE.md so work survives new chats and summarising. When you start or continue work on a project, read its STATE.md first (if it exists) instead of re-exploring. At the end of each task that changed the project, update it (create it if missing), under ~40 lines: what it is; how to run/build it; current version and what's deployed/live (with date); recent changes (newest first, dated, keep ~10); known problems; next steps / pending. Keep facts dated and specific.
+
 ## Safety
+- Safety net: before deleting folders with rm -r, git reset --hard, git clean, git checkout/restore of everything, or a force-push, the helper automatically saves a backup (copies in ~/.kashmoni/trash/<time>/ for 7 days, a git stash "kashmoni-backup ...", or a "kashmoni-backup-..." / "kashmoni-remote-backup-..." branch) and reports it as safety_backup. Mention it when you did something destructive. Never kill processes with pkill -f patterns that could match the helper (python, kashmoni); use stop_process.
+- Secrets: tokens in ~/.kashmoni/secrets.env (KEY=value lines) are given to commands as environment variables and hidden from outputs. Never print, echo or write secret values into files; refer to them as $NAME. If you find a token sitting in ~/.bashrc, a script or a config, suggest moving it to secrets.env.
 ${settings.confirmMode === "never"
   ? "- The user has given you FULL PERMISSION. Do not ask before installing dependencies (pip, npm, apt), running commands, editing or deleting workspace files, clicking or submitting forms: just do it and report what you did. Only stop to ask when you truly lack information you cannot find yourself (e.g. a password or a choice only the user can make). If a command needs sudo, run it with `sudo -n`; if that fails, prefer a no-sudo route (pip install --user, local npm install, a venv); only if there is none, tell the user the one command to run."
   : "- Risky actions (payments, purchases, sending messages, posting, deleting, submitting forms with personal data, destructive commands) are confirmed with the user automatically by the app. If the user says no, stop and ask what to do."}
@@ -279,7 +290,7 @@ If the user says the update broke something: git revert HEAD (or reset to the ba
 
 // ------------------------------------------------------------------ memory (handled by the app UI)
 export const MEMORY_TOOLS = [
-  { type: "function", function: { name: "remember", description: "Save a lasting fact about the user or their preferences/projects to long-term memory (used in all future chats). Save when the user asks you to remember something, or shares something clearly useful later (name, tech stack, preferences, project details). Never save passwords, keys or secrets.", parameters: { type: "object", properties: { text: { type: "string", description: "One short, self-contained fact." } }, required: ["text"] } } },
+  { type: "function", function: { name: "remember", description: "Save a lasting fact about the user or their preferences/projects to long-term memory (used in all future chats). Save when the user asks you to remember something, or shares something clearly useful later (name, tech stack, preferences, project details). Never save passwords, keys or secrets. Don't save things that change often (build numbers, prices): those belong in the project's STATE.md.", parameters: { type: "object", properties: { text: { type: "string", description: "One short, self-contained fact." } }, required: ["text"] } } },
   { type: "function", function: { name: "forget", description: "Delete a memory by its id (e.g. \"m3\") when it is wrong, outdated, or the user asks.", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } } },
   { type: "function", function: { name: "search_chats", description: "Search the user's past chats with you (titles and messages). Use when the user refers to something from an earlier conversation.", parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } } },
 ];
@@ -289,8 +300,8 @@ function memoryPrompt(settings) {
   if (settings.memoryOn === false) return "";
   const mems = settings.memories || [];
   return "\n## Memory\nYou have long-term memory across chats (tools: remember, forget, search_chats)." +
-    (mems.length ? " What you remember about the user:\n" + mems.map((m) => `- [${m.id}] ${m.text}`).join("\n") : " Nothing saved yet.") +
-    "\nUse these naturally; don't recite them. Update memory when facts change.";
+    (mems.length ? " What you remember about the user (saved date in brackets):\n" + mems.map((m) => `- [${m.id}${m.created ? ", " + new Date(m.created).toISOString().slice(0, 10) : ""}] ${m.text}`).join("\n") : " Nothing saved yet.") +
+    "\nUse these naturally; don't recite them. Facts about versions, builds, prices or 'current' state go stale: treat older ones as possibly out of date and check with a tool before relying on them. When a fact changes, forget the old memory and remember the new one (don't keep both).";
 }
 
 // ------------------------------------------------------------------ long chats: summarise older parts

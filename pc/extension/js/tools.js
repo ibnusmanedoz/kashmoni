@@ -80,7 +80,12 @@ export const CREATIVE_TOOLS = [
 ];
 
 export const WORKSPACE_TOOLS = [
-  fn("workspace_info", "Show the workspace folder, installed tools (node, python, git...) and running processes."),
+  fn("workspace_info", "Show the workspace folder, installed tools (node, python, git...), running processes, whether phone features (Termux:API) are available, and the names of saved secrets."),
+  fn("phone", "Phone features via Termux:API (only when the workspace helper runs in Termux on the user's phone). notifications = read the phone's current notifications; clipboard_get / clipboard_set = the phone clipboard; notify = post a phone notification; battery; toast = short on-screen message.", {
+    op: { type: "string", enum: ["notifications", "clipboard_get", "clipboard_set", "notify", "battery", "toast"] },
+    text: { type: "string", description: "For clipboard_set, notify and toast." },
+    title: { type: "string", description: "For notify." },
+  }, ["op"]),
   fn("run_command", "Run a shell command in the workspace and wait for it to finish (installs, builds, tests, git). Do NOT use for servers or watchers - use start_process.", {
     command: { type: "string" }, cwd: { type: "string", description: "Folder inside the workspace, e.g. \"my-app\"." },
     timeout: { type: "integer", description: "Seconds, default 120, max 1800." },
@@ -701,6 +706,7 @@ export async function runTool(name, args, ctx) {
     }
     case "process_logs": return redact(ctx.settings, clip(await helper(ctx, "logs", args)));
     case "stop_process": return clip(await helper(ctx, "stop", args));
+    case "phone": return clip(await helper(ctx, "phone", { op: args.op, text: args.text || "", title: args.title || "" }));
     case "zip_project": {
       const r = await helper(ctx, "zip", { path: args.path });
       if (!r.ok) return clip(r);
