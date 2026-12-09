@@ -2677,7 +2677,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     setStatus("Compacting…");
     try {
       await checkHelper();
-      const sum = await compactChat(c, settings, useModel || settings.model, helperOk, void 0, {
+      const sum = await compactChat(c, settings, useModel || settings.model, PLATFORM, new AbortController().signal, {
         onStatus: setStatus,
         onCost: (a, mm, u) => {
           recordCost(a, mm, u);

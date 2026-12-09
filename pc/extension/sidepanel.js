@@ -615,7 +615,7 @@ async function compactCurrentChat() {
   setStatus("Compacting…");
   try {
     await checkHelper();
-    const sum = await compactChat(c, settings, useModel || settings.model, helperOk, undefined, {
+    const sum = await compactChat(c, settings, useModel || settings.model, PLATFORM, new AbortController().signal, {
       onStatus: setStatus,
       onCost: (a, mm, u) => { recordCost(a, mm, u); c.calls = (c.calls || 0) + 1; },
     });
