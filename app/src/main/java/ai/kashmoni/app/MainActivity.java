@@ -185,8 +185,10 @@ public class MainActivity extends Activity {
         progress.setVisibility(View.GONE);
 
         boolean newBrowser = (browserView == null);
+        // If a surviving WebView cannot be freed from the old view tree, drop it and start fresh
+        // (that is exactly the old behaviour) - never crash on a stale view.
+        if (!newBrowser && !detachView(browserView)) { browserView = null; newBrowser = true; }
         if (newBrowser) browserView = new WebView(viewCtx);
-        else detachView(browserView);   // free it from the destroyed activity's view tree
         setupBrowser();                 // re-bind the chrome/client to this activity
         browserBox.addView(bar);
         browserBox.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
@@ -195,8 +197,8 @@ public class MainActivity extends Activity {
 
         // ---------------- chat app (top layer)
         boolean newChat = (chatView == null);
+        if (!newChat && !detachView(chatView)) { chatView = null; newChat = true; }
         if (newChat) chatView = new WebView(viewCtx);
-        else detachView(chatView);
         chatView.setBackgroundColor(barColor);
         WebSettings cs = chatView.getSettings();
         cs.setJavaScriptEnabled(true);
@@ -205,7 +207,7 @@ public class MainActivity extends Activity {
         cs.setMediaPlaybackRequiresUserGesture(false);
         chatView.addJavascriptInterface(new Bridge(), "KMAndroid");
         // keep the chat page running at full priority when the app is in the background
-        chatView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        if (newChat) chatView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         chatView.setWebChromeClient(new WebChromeClient() {
             // 📎 attach button: open Android's file picker
             // 📷 camera button: when the input asks for capture, open the camera app
@@ -603,11 +605,12 @@ public class MainActivity extends Activity {
     }
 
     /** A surviving WebView is still parented to the destroyed activity's view tree: free it first. */
-    private void detachView(WebView v) {
+    private boolean detachView(WebView v) {
         try {
             ViewGroup p = (ViewGroup) v.getParent();
             if (p != null) p.removeView(v);
-        } catch (Exception ignored) { }
+            return v.getParent() == null;
+        } catch (Exception e) { return false; }
     }
 
     private void callJs(String js) {
