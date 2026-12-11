@@ -103,7 +103,7 @@ function prepareMessages(messages, summary) {
     messages = [{ role: "user", content: "[Summary of our earlier conversation - the full messages were shortened to save space]\n" + summary.text },
       { role: "assistant", content: "Understood, I have the context." }, ...messages.slice(summary.upto)];
   }
-  messages = messages.filter((m) => m.role !== "error" && m.role !== "artifact");
+  messages = messages.filter((m) => m.role !== "error" && m.role !== "artifact" && m.role !== "note");
   const shots = [];
   messages.forEach((m, i) => { if (m.auto && Array.isArray(m.content) && m.content.some((p) => p.type === "image_url")) shots.push(i); });
   const keepShots = new Set(shots.slice(-2));

@@ -548,6 +548,9 @@ function render() {
     } else if (m.role === "error") {
       flush(false);
       html += `<div class="err-box">⚠ ${escapeHtml(m.content)}</div>`;
+    } else if (m.role === "note") {
+      flush(false);
+      html += `<div class="note-box">${escapeHtml(m.content)}</div>`;
     }
   }
   const here = !!running && c.id === runChatId;   // is the running task in THIS chat?
@@ -832,6 +835,31 @@ async function compactCurrentChat() {
   } finally {
     if (el) el.classList.remove("busy");
   }
+}
+
+// Carries on a task that was cut off in the middle (the phone stopped the app while it worked
+// in the background, or the panel was closed). auto=true means nobody tapped anything: we
+// just pick the task back up, which is what you want when Android killed the app, not you.
+function resumeInterrupted(auto) {
+  const c = chats[current];
+  if (!c || running || !c.interrupted) return false;
+  c.interrupted = false;
+  if (auto) {
+    let note = PLATFORM.name === "android"
+      ? "Android stopped me while I was working in the background, so I picked the task back up by myself."
+      : "The panel closed while I was working, so I picked the task back up by myself.";
+    if (PLATFORM.name === "android" && !settings.wakeHint) {
+      note += " To stop this happening: Android Settings → Battery → Background usage limits → open “Never sleeping apps” and add Kash Moni AI. Also check Kash Moni AI is not listed under “Sleeping apps”, and turn off “Put unused apps to sleep”.";
+      settings.wakeHint = true; saveStore();
+    }
+    c.messages.push({ role: "note", content: note });
+  } else {
+    c.messages.push({ role: "user", content: "Please continue where you left off." });
+  }
+  fixDangling(c);
+  saveChats(); renderHistory(); render();
+  runChat(c);
+  return true;
 }
 
 async function runChat(c) {
@@ -2139,11 +2167,7 @@ function wire() {
       }
       return;
     }
-    if (e.target.closest("[data-resume]")) {
-      const c = chats[current];
-      if (c && !running) { c.interrupted = false; c.messages.push({ role: "user", content: "Please continue where you left off." }); runChat(c); }
-      return;
-    }
+    if (e.target.closest("[data-resume]")) { resumeInterrupted(false); return; }
     const ed = e.target.closest("[data-edit]");
     if (ed) {
       if (running) { setStatus("Wait for the current task to finish (or stop it) before editing."); return; }
@@ -2200,6 +2224,11 @@ function wire() {
   await load();
   applyTheme();
   for (const c of Object.values(chats)) if (c.running) { c.running = false; c.interrupted = true; }
+  // On the phone the system sometimes stops the app while it is working (battery limits).
+  // If that happened recently, carry the task on by itself instead of waiting for a tap.
+  const ic = chats[current];
+  if (PLATFORM.name === "android" && ic && ic.interrupted && Date.now() - (ic.updated || 0) < 12 * 60 * 60 * 1000)
+    setTimeout(() => resumeInterrupted(true), 1500);
   wire();
   render();
   renderProjectChip();

@@ -1116,7 +1116,7 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
         ...messages.slice(summary.upto)
       ];
     }
-    messages = messages.filter((m) => m.role !== "error" && m.role !== "artifact");
+    messages = messages.filter((m) => m.role !== "error" && m.role !== "artifact" && m.role !== "note");
     const shots = [];
     messages.forEach((m, i) => {
       if (m.auto && Array.isArray(m.content) && m.content.some((p) => p.type === "image_url")) shots.push(i);
@@ -2599,6 +2599,9 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       } else if (m.role === "error") {
         flush(false);
         html += `<div class="err-box">⚠ ${escapeHtml(m.content)}</div>`;
+      } else if (m.role === "note") {
+        flush(false);
+        html += `<div class="note-box">${escapeHtml(m.content)}</div>`;
       }
     }
     const here = !!running && c.id === runChatId;
@@ -2941,6 +2944,28 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     } finally {
       if (el) el.classList.remove("busy");
     }
+  }
+  function resumeInterrupted(auto) {
+    const c = chats[current];
+    if (!c || running || !c.interrupted) return false;
+    c.interrupted = false;
+    if (auto) {
+      let note = PLATFORM.name === "android" ? "Android stopped me while I was working in the background, so I picked the task back up by myself." : "The panel closed while I was working, so I picked the task back up by myself.";
+      if (PLATFORM.name === "android" && !settings.wakeHint) {
+        note += " To stop this happening: Android Settings → Battery → Background usage limits → open “Never sleeping apps” and add Kash Moni AI. Also check Kash Moni AI is not listed under “Sleeping apps”, and turn off “Put unused apps to sleep”.";
+        settings.wakeHint = true;
+        saveStore();
+      }
+      c.messages.push({ role: "note", content: note });
+    } else {
+      c.messages.push({ role: "user", content: "Please continue where you left off." });
+    }
+    fixDangling(c);
+    saveChats();
+    renderHistory();
+    render();
+    runChat(c);
+    return true;
   }
   async function runChat(c) {
     stopSpeaking();
@@ -4738,12 +4763,7 @@ Fix the code and call create_3d_model again.`;
         return;
       }
       if (e.target.closest("[data-resume]")) {
-        const c = chats[current];
-        if (c && !running) {
-          c.interrupted = false;
-          c.messages.push({ role: "user", content: "Please continue where you left off." });
-          runChat(c);
-        }
+        resumeInterrupted(false);
         return;
       }
       const ed = e.target.closest("[data-edit]");
@@ -4845,6 +4865,9 @@ Fix the code and call create_3d_model again.`;
       c.running = false;
       c.interrupted = true;
     }
+    const ic = chats[current];
+    if (PLATFORM.name === "android" && ic && ic.interrupted && Date.now() - (ic.updated || 0) < 12 * 60 * 60 * 1e3)
+      setTimeout(() => resumeInterrupted(true), 1500);
     wire();
     render();
     renderProjectChip();
