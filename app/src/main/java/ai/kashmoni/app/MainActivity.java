@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.MutableContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -80,8 +81,16 @@ import java.io.InputStreamReader;
  */
 public class MainActivity extends Activity {
 
-    private WebView chatView;
-    private WebView browserView;
+    // The two WebViews deliberately outlive the Activity. Android (Samsung especially) destroys the
+    // *Activity* - reason "low-mem" - to free memory while the app sits in the background, even
+    // though the process and the keep-alive service stay alive. While they were rebuilt in every
+    // onCreate, the chat page (and any task running inside it) was thrown away and reloaded from
+    // scratch every time the user came back. Keeping them here keeps the page and the task alive.
+    private static WebView chatView;
+    private static WebView browserView;
+    private static MutableContextWrapper viewCtx;   // webview context = the live activity
+    private static Context appCtx;                  // safe context when no activity is alive
+    private static boolean browserShown = false;    // which layer was visible, restored on re-attach
     private LinearLayout browserBox;
     private EditText urlBar;
     private ProgressBar progress;
@@ -115,6 +124,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        appCtx = getApplicationContext();
+        if (viewCtx == null) viewCtx = new MutableContextWrapper(appCtx);
+        viewCtx.setBaseContext(this);   // the surviving WebViews always see a live activity
         // Follow the phone's light/dark setting (the app UI does the same)
         if (getActionBar() != null) getActionBar().hide();
         boolean night = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
@@ -172,15 +184,19 @@ public class MainActivity extends Activity {
         progress.setMax(100);
         progress.setVisibility(View.GONE);
 
-        browserView = new WebView(this);
-        setupBrowser();
+        boolean newBrowser = (browserView == null);
+        if (newBrowser) browserView = new WebView(viewCtx);
+        else detachView(browserView);   // free it from the destroyed activity's view tree
+        setupBrowser();                 // re-bind the chrome/client to this activity
         browserBox.addView(bar);
         browserBox.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
         browserBox.addView(browserView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(browserBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // ---------------- chat app (top layer)
-        chatView = new WebView(this);
+        boolean newChat = (chatView == null);
+        if (newChat) chatView = new WebView(viewCtx);
+        else detachView(chatView);
         chatView.setBackgroundColor(barColor);
         WebSettings cs = chatView.getSettings();
         cs.setJavaScriptEnabled(true);
@@ -239,8 +255,11 @@ public class MainActivity extends Activity {
         root.addView(chatView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(root);
-        chatView.loadUrl("file:///android_asset/app/index.html");
-        browserView.loadUrl("about:blank"); // the app opens your home page from Settings
+        // Only a freshly created page is loaded. A page that survived the activity must NOT be
+        // reloaded - that would kill whatever task is running inside it.
+        if (newChat) chatView.loadUrl("file:///android_asset/app/index.html");
+        if (newBrowser) browserView.loadUrl("about:blank"); // the app opens your home page from Settings
+        chatView.setVisibility(browserShown ? View.GONE : View.VISIBLE);
 
         // Share a link into the app -> opens it in the built-in browser
         handleIntent(getIntent());
@@ -404,7 +423,11 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (recognizer != null) recognizer.destroy();
         if (tts != null) tts.shutdown();
-        KeepAliveService.stop(this);
+        if (viewCtx != null) viewCtx.setBaseContext(appCtx);  // never keep a dead activity in there
+        // Android can destroy this activity (reason "low-mem") to free memory while we are in the
+        // background. That must NOT tear down the keep-alive service, or the app loses its
+        // protection exactly when a task is still running. Only a real finish stops it.
+        if (isFinishing()) KeepAliveService.stop(this);
         super.onDestroy();
     }
 
@@ -573,9 +596,18 @@ public class MainActivity extends Activity {
     }
 
     private void showChat(boolean show) {
+        browserShown = !show;
         chatView.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) hideKeyboard();
         callJs("window.KMApp && KMApp.onView(" + (show ? "'chat'" : "'browser'") + ")");
+    }
+
+    /** A surviving WebView is still parented to the destroyed activity's view tree: free it first. */
+    private void detachView(WebView v) {
+        try {
+            ViewGroup p = (ViewGroup) v.getParent();
+            if (p != null) p.removeView(v);
+        } catch (Exception ignored) { }
     }
 
     private void callJs(String js) {
