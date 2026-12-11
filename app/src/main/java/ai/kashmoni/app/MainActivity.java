@@ -96,9 +96,10 @@ public class MainActivity extends Activity {
     private ProgressBar progress;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
-    private final List<JSONObject> consoleLog = new ArrayList<>();
-    private final List<JSONObject> netLog = new ArrayList<>();
-    private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+    // Browser logs / cancels belong to the page, not to one screen: keep them across recreations
+    private static final List<JSONObject> consoleLog = new ArrayList<>();
+    private static final List<JSONObject> netLog = new ArrayList<>();
+    private static final Set<String> cancelled = ConcurrentHashMap.newKeySet();
     private ValueCallback<Uri[]> fileCallback;
     private static final int PICK_FILES = 42;
     private static final int VOICE = 43;
@@ -111,10 +112,11 @@ public class MainActivity extends Activity {
     private static final int CAPTURE_PHOTO = 44;
     private Uri cameraOutputUri;
     private String voiceId = null;
-    private TextToSpeech tts;
-    private boolean ttsReady = false;
-    private int pageProgress = 100;
-    private boolean pageLoading = false;
+    // Reading aloud must survive the screen being thrown away too (it runs on the app context)
+    private static TextToSpeech tts;
+    private static boolean ttsReady = false;
+    private static int pageProgress = 100;
+    private static boolean pageLoading = false;
 
     private static final int BG = Color.parseColor("#0f1012");
     private static final int PANEL = Color.parseColor("#141b18");
@@ -264,7 +266,7 @@ public class MainActivity extends Activity {
         chatView.setVisibility(browserShown ? View.GONE : View.VISIBLE);
 
         // Share a link into the app -> opens it in the built-in browser
-        handleIntent(getIntent());
+        if (savedInstanceState == null) handleIntent(getIntent());
     }
 
     @Override
@@ -423,13 +425,25 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (recognizer != null) recognizer.destroy();
-        if (tts != null) tts.shutdown();
-        if (viewCtx != null) viewCtx.setBaseContext(appCtx);  // never keep a dead activity in there
+        if (voiceActive) {                       // dictation was cut off by the screen going away
+            voiceActive = false;
+            voiceEvent("final", voiceText.toString());
+        }
+        if (recognizer != null) { recognizer.destroy(); recognizer = null; }
+        // Let go of the views first: a child still holds its parent, and that parent holds this
+        // (dying) activity. The page itself stays alive - see the static WebViews above.
+        detachView(chatView);
+        detachView(browserView);
         // Android can destroy this activity (reason "low-mem") to free memory while we are in the
-        // background. That must NOT tear down the keep-alive service, or the app loses its
-        // protection exactly when a task is still running. Only a real finish stops it.
-        if (isFinishing()) KeepAliveService.stop(this);
+        // background. That must NOT tear down the keep-alive service or the page, or the app loses
+        // its protection exactly when a task is still running. Only a real finish stops it.
+        if (isFinishing()) {
+            KeepAliveService.stop(this);
+            if (tts != null) { tts.shutdown(); tts = null; ttsReady = false; }
+            if (chatView != null) { chatView.destroy(); chatView = null; }
+            if (browserView != null) { browserView.destroy(); browserView = null; }
+        }
+        if (viewCtx != null) viewCtx.setBaseContext(appCtx);  // never keep a dead activity in there
         super.onDestroy();
     }
 
@@ -447,6 +461,9 @@ public class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        // A recreated screen is handed the same intent again - never share the same link twice
+        if (intent.getBooleanExtra("kmHandled", false)) return;
+        intent.putExtra("kmHandled", true);
         String text = null;
         if (Intent.ACTION_SEND.equals(intent.getAction())) text = intent.getStringExtra(Intent.EXTRA_TEXT);
         else if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) text = intent.getData().toString();
@@ -606,6 +623,7 @@ public class MainActivity extends Activity {
 
     /** A surviving WebView is still parented to the destroyed activity's view tree: free it first. */
     private boolean detachView(WebView v) {
+        if (v == null) return false;
         try {
             ViewGroup p = (ViewGroup) v.getParent();
             if (p != null) p.removeView(v);
@@ -614,7 +632,9 @@ public class MainActivity extends Activity {
     }
 
     private void callJs(String js) {
-        ui.post(() -> chatView.evaluateJavascript(js, null));
+        final WebView w = chatView;
+        if (w == null) return;
+        ui.post(() -> { if (w != null) w.evaluateJavascript(js, null); });
     }
 
     /** Send a result back to the JS app: KMNative.done(id, jsonString) */
@@ -782,7 +802,7 @@ public class MainActivity extends Activity {
         public void speak(String text) {
             ui.post(() -> {
                 if (tts == null) {
-                    tts = new TextToSpeech(MainActivity.this, status -> {
+                    tts = new TextToSpeech(appCtx != null ? appCtx : getApplicationContext(), status -> {
                         ttsReady = status == TextToSpeech.SUCCESS;
                         if (ttsReady) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "km");
                     });
