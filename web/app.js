@@ -55,7 +55,7 @@ function applyTheme() {
 }
 const DEFAULTS = {
   apiKey: "",
-  model: "~deepseek/deepseek-flash-latest",
+  model: "deepseek/deepseek-v4.1-flash",
   strongModel: "",
   reasoning: "default",
   effortMap: {},   // thinking effort remembered per model (composer pill)
@@ -108,9 +108,6 @@ async function load() {
   settings = { ...DEFAULTS, ...(s.km_settings || {}) };
   // v1.5: full permission is the default (the user asked for no prompts). Switch old installs once.
   if (!settings.permV2) { settings.confirmMode = "never"; settings.permV2 = 1; setTimeout(() => saveStore(), 0); }
-  // 2026-12: move installs still on the old default main model to the cheaper flash
-  // (cache-read is ~14x cheaper and output ~2.3x cheaper; see the spending analysis).
-  if (!settings.modelV2 && ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"].includes(settings.model)) { settings.model = DEFAULTS.model; settings.modelV2 = 1; setTimeout(() => saveStore(), 0); }
   chats = s.km_chats || {};
   current = s.km_current && chats[s.km_current] ? s.km_current : null;
 }
