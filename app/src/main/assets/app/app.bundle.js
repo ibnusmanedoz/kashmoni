@@ -2015,7 +2015,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   }
   var DEFAULTS = {
     apiKey: "",
-    model: "deepseek/deepseek-v4.1-flash",
+    model: "~deepseek/deepseek-flash-latest",
     strongModel: "",
     reasoning: "default",
     effortMap: {},
@@ -2069,6 +2069,11 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     if (!settings.permV2) {
       settings.confirmMode = "never";
       settings.permV2 = 1;
+      setTimeout(() => saveStore(), 0);
+    }
+    if (!settings.modelV2 && ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"].includes(settings.model)) {
+      settings.model = DEFAULTS.model;
+      settings.modelV2 = 1;
       setTimeout(() => saveStore(), 0);
     }
     chats = s.km_chats || {};
