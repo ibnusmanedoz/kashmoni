@@ -12,6 +12,8 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-14 (3): memory selection is pinned per chat (`chat.memSel`) so the system prompt
+  no longer changes every turn and the prefix cache keeps hitting.
 - 2026-12-14 (2): tool results over 8000 chars are fully saved via the helper's new `clip`
   action (~/.kashmoni/tool-logs) and the prompt gets head+tail plus the path; helper 1.5.1,
   MAX_OUTPUT 60000; system prompt now tells the AI to batch calls and read narrowly; the
