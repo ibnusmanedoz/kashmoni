@@ -2084,8 +2084,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   }
   var DEFAULTS = {
     apiKey: "",
-    model: "deepseek/deepseek-v4.1-flash",
-    strongModel: "",
+    model: "~deepseek/deepseek-flash-latest",
+    strongModel: "deepseek/deepseek-v4.1-flash",
     reasoning: "default",
     effortMap: {},
     // thinking effort remembered per model (composer pill)
@@ -2138,6 +2138,21 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     if (!settings.permV2) {
       settings.confirmMode = "never";
       settings.permV2 = 1;
+      setTimeout(() => saveStore(), 0);
+    }
+    if (!settings.modelV2 && ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"].includes(settings.model)) {
+      settings.model = DEFAULTS.model;
+      settings.modelV2 = 1;
+      setTimeout(() => saveStore(), 0);
+    }
+    if (!settings.pickV2) {
+      if (settings.pick === "auto") settings.pick = settings.model;
+      settings.pickV2 = 1;
+      setTimeout(() => saveStore(), 0);
+    }
+    if (!settings.strongV2 && !settings.strongModel) {
+      settings.strongModel = "deepseek/deepseek-v4.1-flash";
+      settings.strongV2 = 1;
       setTimeout(() => saveStore(), 0);
     }
     chats = s.km_chats || {};

@@ -12,6 +12,9 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-14 (5): build 46 switches the default model to ~deepseek/deepseek-flash-latest
+  ($0.026/$0.26/$0.0013 per M) with the old v4.1-flash kept as the one-tap strong model;
+  migrations modelV2/strongV2/pickV2. Only "Auto" pick is dropped (free-first = slow).
 - 2026-12-14 (4): build 45 + helper 1.5.2. Every model call is appended to
   ~/.kashmoni/usage.jsonl (helper action `usage`), so cost is measurable without the
   Spending panel. maybeCompact can no longer re-summarise within 6 messages and the kept

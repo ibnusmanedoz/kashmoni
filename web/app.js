@@ -55,8 +55,8 @@ function applyTheme() {
 }
 const DEFAULTS = {
   apiKey: "",
-  model: "deepseek/deepseek-v4.1-flash",
-  strongModel: "",
+  model: "~deepseek/deepseek-flash-latest",
+  strongModel: "deepseek/deepseek-v4.1-flash",
   reasoning: "default",
   effortMap: {},   // thinking effort remembered per model (composer pill)
   ngnRate: 1400,   // ₦ per $1, for the per-chat cost chip
@@ -108,6 +108,24 @@ async function load() {
   settings = { ...DEFAULTS, ...(s.km_settings || {}) };
   // v1.5: full permission is the default (the user asked for no prompts). Switch old installs once.
   if (!settings.permV2) { settings.confirmMode = "never"; settings.permV2 = 1; setTimeout(() => saveStore(), 0); }
+  // 2026-12: the default main model moves to flash-latest - same family, tool-capable, 1M
+  // context, but $0.026/$0.26/$0.0013 per M instead of $0.05/$0.48/$0.018. Only installs
+  // still sitting on the old default are moved; a deliberately chosen model is left alone.
+  if (!settings.modelV2 && ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"].includes(settings.model)) {
+    settings.model = DEFAULTS.model; settings.modelV2 = 1; setTimeout(() => saveStore(), 0);
+  }
+  // "Auto" means "ask a free model first, then fall back" - an extra round trip on every
+  // turn, and free queues are often slow. With a cheap main model that no longer pays for
+  // itself, so installs still on "Auto" start going straight to the main model. Setting
+  // Free model in Settings and picking Auto again turns it back on.
+  if (!settings.pickV2) {
+    if (settings.pick === "auto") settings.pick = settings.model;
+    settings.pickV2 = 1; setTimeout(() => saveStore(), 0);
+  }
+  // and the old model becomes the one-tap strong model, so a hard task is never a downgrade
+  if (!settings.strongV2 && !settings.strongModel) {
+    settings.strongModel = "deepseek/deepseek-v4.1-flash"; settings.strongV2 = 1; setTimeout(() => saveStore(), 0);
+  }
   chats = s.km_chats || {};
   current = s.km_current && chats[s.km_current] ? s.km_current : null;
 }
