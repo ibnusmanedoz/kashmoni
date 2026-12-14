@@ -1,5 +1,5 @@
 // Kash Moni AI - the agent loop (talks to OpenRouter, runs tools, repeats).
-import { clip, CONNECTION_TOOLS, CREATIVE_TOOLS, connectionList, connectionsPrompt } from "./tools.js";
+import { capToolResult, CONNECTION_TOOLS, CREATIVE_TOOLS, connectionList, connectionsPrompt } from "./tools.js";
 // The platform (browser extension or Android app) supplies the tools.
 // platform = { name, intro, toolList(helperOk), runTool(name, args, ctx), http?(url, opts) }
 
@@ -39,6 +39,9 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 - Element numbers from read_page change when the page changes: call read_page again after navigation or big updates.
 - When debugging a site: console_logs + network_log first, then reload_tab to capture load-time errors, then read the failing code with run_js or the workspace.
 - Never invent results. If a tool fails, say what failed and try another way.
+- **Batch, don't ping-pong.** Put several independent commands or browser calls in ONE step. Every round trip re-sends the whole prompt, so 2 batched steps cost far less than 6 small ones.
+- **Read narrowly.** grep for the line or key first, then read a line range. Never dump a whole big file "to be safe".
+- A tool result too long for the prompt is trimmed in the middle and the full text is saved to a file path named in the note - grep that path instead of re-running the command.
 
 ## Building apps (when the user asks you to make an app, site, tool or script)
 1. Plan briefly: say in 2-4 lines what you will build (stack, main features). Pick simple, reliable stacks: plain HTML/CSS/JS for small web apps, Vite + React only if needed, Python (Flask/FastAPI) or Node (Express) for backends. Avoid heavy frameworks unless asked.
@@ -496,13 +499,13 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
           if (out.cost) addCost(out.cost, settings.imageModel || "image");
           if (out.artifact) artifacts.push({ role: "artifact", ...out.artifact, id: "a" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5) });
         } else {
-          content = typeof out === "string" ? out : clip(out);
+          content = typeof out === "string" ? out : JSON.stringify(out, null, 1);
         }
       } catch (e) {
         if (e.name === "AbortError") throw e;
         content = "Error: " + (e.message || String(e));
       }
-      chat.messages.push({ role: "tool", tool_call_id: call.id, name, content: clip(content) });
+      chat.messages.push({ role: "tool", tool_call_id: call.id, name, content: await capToolResult(settings, platform.http, name, content) });
       hooks.onUpdate();
     }
     // Images and 3D models made by tools: shown to the user (never sent to the model).

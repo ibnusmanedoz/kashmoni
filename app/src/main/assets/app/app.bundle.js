@@ -596,6 +596,20 @@
     if (r.status === 401) throw new Error("Workspace helper rejected the token. Check Settings.");
     return r.json();
   }
+  async function capToolResult(settings2, http, name, text, limit = MAX_RESULT) {
+    const s = typeof text === "string" ? text : JSON.stringify(text, null, 1);
+    if (!s || s.length <= limit) return s || "";
+    const cut2 = Math.floor(limit * 0.75), tail = Math.floor(limit * 0.25);
+    let where = "";
+    try {
+      const r = await helper({ settings: settings2, http }, "clip", { text: s, name });
+      if (r && r.ok && r.path) where = ` The full ${r.chars} chars are saved at ${r.path} - grep / head / tail / sed that path with run_command if you need the middle.`;
+    } catch (e) {
+    }
+    return s.slice(0, cut2) + `
+... [${s.length - limit} of ${s.length} chars cut from the middle to save tokens.${where || " Re-run the command narrower (grep / head / tail) if you need it."}] ...
+` + s.slice(-tail);
+  }
   async function uploadToWorkspace(settings2, http, name, base64) {
     const r = await helper({ settings: settings2, http }, "upload", { name, base64 });
     if (!r.ok) throw new Error(r.error || "upload failed");
@@ -1059,6 +1073,9 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 - Element numbers from read_page change when the page changes: call read_page again after navigation or big updates.
 - When debugging a site: console_logs + network_log first, then reload_tab to capture load-time errors, then read the failing code with run_js or the workspace.
 - Never invent results. If a tool fails, say what failed and try another way.
+- **Batch, don't ping-pong.** Put several independent commands or browser calls in ONE step. Every round trip re-sends the whole prompt, so 2 batched steps cost far less than 6 small ones.
+- **Read narrowly.** grep for the line or key first, then read a line range. Never dump a whole big file "to be safe".
+- A tool result too long for the prompt is trimmed in the middle and the full text is saved to a file path named in the note - grep that path instead of re-running the command.
 
 ## Building apps (when the user asks you to make an app, site, tool or script)
 1. Plan briefly: say in 2-4 lines what you will build (stack, main features). Pick simple, reliable stacks: plain HTML/CSS/JS for small web apps, Vite + React only if needed, Python (Flask/FastAPI) or Node (Express) for backends. Avoid heavy frameworks unless asked.
@@ -1490,13 +1507,13 @@ ${lines.join("\n").slice(0, 6e4)}`;
             if (out.cost) addCost(out.cost, settings2.imageModel || "image");
             if (out.artifact) artifacts.push({ role: "artifact", ...out.artifact, id: "a" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5) });
           } else {
-            content = typeof out === "string" ? out : clip(out);
+            content = typeof out === "string" ? out : JSON.stringify(out, null, 1);
           }
         } catch (e) {
           if (e.name === "AbortError") throw e;
           content = "Error: " + (e.message || String(e));
         }
-        chat2.messages.push({ role: "tool", tool_call_id: call2.id, name, content: clip(content) });
+        chat2.messages.push({ role: "tool", tool_call_id: call2.id, name, content: await capToolResult(settings2, platform.http, name, content) });
         hooks.onUpdate();
       }
       for (const a of artifacts) chat2.messages.push(a);
@@ -2868,8 +2885,13 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     $("pill-model").classList.toggle("hidden", !!($("strong").checked && settings.strongModel));
     renderEffort();
     const cost = c ? c.cost || 0 : 0;
-    $("chip-cost").textContent = cost ? `${money(cost)} · ₦${naira(cost)}${c.calls ? ` · ${c.calls}` : ""}` : "";
-    $("chip-cost").title = c ? `This chat: $${cost.toFixed(4)} = ₦${naira(cost)} (@ ₦${ngnRate()}/$1) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens` : "";
+    const size = c ? String((c.summary ? c.summary.text : "") || "").length + c.messages.reduce((n, m2) => n + (typeof m2.content === "string" ? m2.content.length : 0), 0) : 0;
+    const heavy = size > 12e4;
+    $("chip-cost").textContent = cost ? `${heavy ? "⚠ " : ""}${money(cost)} · ₦${naira(cost)}${c.calls ? ` · ${c.calls}` : ""}` : "";
+    $("chip-cost").classList.toggle("warn", !!heavy);
+    $("chip-cost").title = c ? `This chat: $${cost.toFixed(4)} = ₦${naira(cost)} (@ ₦${ngnRate()}/$1) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens` + (heavy ? `
+
+This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-sends all of it. Starting a new chat for a new task is the cheapest thing you can do - your memories and the workspace carry over.` : "") : "";
     updatePills();
   }
   var liveStatus = "Thinking…";

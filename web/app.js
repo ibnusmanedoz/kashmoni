@@ -750,8 +750,14 @@ function updateChips() {
   $("pill-model").classList.toggle("hidden", !!($("strong").checked && settings.strongModel)); // the Strong pill shows instead
   renderEffort();
   const cost = c ? c.cost || 0 : 0;
-  $("chip-cost").textContent = cost ? `${money(cost)} · ₦${naira(cost)}${c.calls ? ` · ${c.calls}` : ""}` : "";
-  $("chip-cost").title = c ? `This chat: $${cost.toFixed(4)} = ₦${naira(cost)} (@ ₦${ngnRate()}/$1) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens` : "";
+  // A long chat is re-sent on every step of every task in it: that is where a week's tokens
+  // go. Nudge toward a fresh chat once it is carrying real baggage.
+  const size = c ? String((c.summary ? c.summary.text : "") || "") .length + c.messages.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0) : 0;
+  const heavy = size > 120000; // ~30k tokens
+  $("chip-cost").textContent = cost ? `${heavy ? "⚠ " : ""}${money(cost)} · ₦${naira(cost)}${c.calls ? ` · ${c.calls}` : ""}` : "";
+  $("chip-cost").classList.toggle("warn", !!heavy);
+  $("chip-cost").title = c ? `This chat: $${cost.toFixed(4)} = ₦${naira(cost)} (@ ₦${ngnRate()}/$1) · ${c.calls || 0} model calls · ${c.tokens || 0} tokens`
+    + (heavy ? `\n\nThis chat is long (~${Math.round(size / 4 / 1000)}k tokens). Every task here re-sends all of it. Starting a new chat for a new task is the cheapest thing you can do - your memories and the workspace carry over.` : "") : "";
   updatePills();
 }
 

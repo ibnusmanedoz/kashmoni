@@ -33,18 +33,20 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import zipfile
 from html import unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
 TRASH_DIR = CONFIG_DIR / "trash"            # automatic backups before risky commands (kept 7 days)
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
+TOOL_LOGS = CONFIG_DIR / "tool-logs"        # full output of tool results too long for the prompt
 TTS_DEFAULT_VOICE = "en-US-AvaMultilingualNeural"
 TTS_VOICES = {
     "en-US-AvaMultilingualNeural": "Ava — female, US (natural)",
@@ -58,7 +60,8 @@ TTS_VOICES = {
 }
 TTS_MAX_CHARS = 3000                        # per request
 DEFAULT_WORKSPACE = Path.home() / "KashMoniProjects"
-MAX_OUTPUT = 20000          # characters of command output sent back to the AI
+MAX_OUTPUT = 60000          # characters of command output sent back to the AI (the app keeps
+                            # only ~8k in the prompt and saves the rest to ~/.kashmoni/tool-logs)
 MAX_READ = 200000           # max characters returned when reading a file
 SKIP_IN_ZIP = {"node_modules", ".venv", "venv", "__pycache__", ".git", ".next",
                ".cache", ".gradle", "build", "dist", ".pytest_cache", "_zips", "_logs"}
@@ -1193,6 +1196,31 @@ def act_start(d):
             "hint": "Process exited already - read log_tail for the error." if code not in (None, 0) else None}
 
 
+def act_clip(d):
+    """Stash the full text of a tool result the model only sees a clipped version of.
+
+    Returns the absolute path so the model can grep/head it with run_command. Files are
+    capped at 4 MB, named by time + tool name, and only the newest 60 are kept."""
+    text = d.get("text") or ""
+    if not isinstance(text, str) or not text:
+        return {"ok": False, "error": "Nothing to save."}
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(d.get("name") or "tool"))[:40].strip("-") or "tool"
+    TOOL_LOGS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = TOOL_LOGS / f"{stamp}-{name}-{uuid.uuid4().hex[:4]}.txt"
+    body = redact_text(text)
+    if len(body) > 4_000_000:
+        body = body[:4_000_000] + "\n...[saved copy truncated at 4 MB]\n"
+    path.write_text(body)
+    try:
+        old = sorted(TOOL_LOGS.glob("*.txt"), key=lambda p: p.stat().st_mtime)
+        for p in old[:-60]:
+            p.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return {"ok": True, "path": str(path), "chars": len(body)}
+
+
 def act_logs(d):
     name = d.get("name", "server")
     with PROCS_LOCK:
@@ -1527,6 +1555,7 @@ ACTIONS = {
     "phone": act_phone,
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
+    "clip": act_clip,
     "stop": act_stop, "procs": act_procs, "zip": act_zip, "upload": act_upload,
     "tts": act_tts, "voices": act_voices, "preview": act_preview,
     "stt": act_stt, "update_check": act_update_check, "update_apply": act_update_apply, "update_rollback": act_update_rollback,

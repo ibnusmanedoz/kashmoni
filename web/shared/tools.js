@@ -438,6 +438,23 @@ async function helper(ctx, action, body = {}) {
   return r.json();
 }
 
+// A tool result longer than the prompt cap: the model gets the head and the tail, and the
+// whole text is saved in the workspace (~/.kashmoni/tool-logs) so it can grep the middle
+// instead of re-running an expensive command.
+export async function capToolResult(settings, http, name, text, limit = MAX_RESULT) {
+  const s = typeof text === "string" ? text : JSON.stringify(text, null, 1);
+  if (!s || s.length <= limit) return s || "";
+  const cut = Math.floor(limit * 0.75), tail = Math.floor(limit * 0.25);
+  let where = "";
+  try {
+    const r = await helper({ settings, http }, "clip", { text: s, name });
+    if (r && r.ok && r.path) where = ` The full ${r.chars} chars are saved at ${r.path} - grep / head / tail / sed that path with run_command if you need the middle.`;
+  } catch (e) { /* no helper reachable: plain cut */ }
+  return s.slice(0, cut) +
+    `\n... [${s.length - limit} of ${s.length} chars cut from the middle to save tokens.${where || " Re-run the command narrower (grep / head / tail) if you need it."}] ...\n` +
+    s.slice(-tail);
+}
+
 // Save a chat attachment into the workspace (used by the UI when sending).
 export async function uploadToWorkspace(settings, http, name, base64) {
   const r = await helper({ settings, http }, "upload", { name, base64 });

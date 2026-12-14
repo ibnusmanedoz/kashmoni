@@ -337,6 +337,7 @@ textarea#input::placeholder { color: var(--subtle); }
 #chip-helper::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--subtle); display: inline-block; }
 #chip-helper.on { color: var(--muted); }
 #chip-helper.on::before { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+#chip-cost.warn { color: var(--warn, #c8862a); }
 #chip-helper.off::before { background: var(--subtle); }
 
 /* attachments waiting to be sent */
