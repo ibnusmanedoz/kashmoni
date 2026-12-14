@@ -3,12 +3,13 @@
 // Protocol (chrome.debugger) for console, network, keys and JavaScript.
 // Workspace tools talk to the local helper (helper/kashmoni_helper.py).
 
-const MAX_RESULT = 14000;
+const MAX_RESULT = 8000;
 
 export function clip(s, n = MAX_RESULT) {
   s = typeof s === "string" ? s : JSON.stringify(s, null, 1);
   if (s.length <= n) return s;
-  return s.slice(0, Math.floor(n * 0.75)) + `\n... [${s.length - n} chars cut] ...\n` + s.slice(-Math.floor(n * 0.25));
+  const cut = Math.floor(n * 0.75), tail = Math.floor(n * 0.25);
+  return s.slice(0, cut) + `\n... [${s.length - n} of ${s.length} chars cut to save tokens. If you need the middle part, re-run the command narrower (grep / head / tail / a line range) instead of asking for everything.] ...\n` + s.slice(-tail);
 }
 
 // ------------------------------------------------------------------ tool schemas

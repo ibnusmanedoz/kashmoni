@@ -1,0 +1,26 @@
+# Kash Moni AI — project state
+
+What: the user's own personal AI agent (Android app + PC browser extension + a Python
+helper in Termux). Source of truth for *where code lives* is CODEMAP.md — read that first.
+
+How to work: edit `pc/extension/*` (shared), mirror sidepanel.html changes in web/index.html,
+never edit generated files (`web/app.js`, `web/app.css`, `web/shared/`, `app/src/main/assets/app/`).
+Check: `node --check` on changed .js, `python3 -m py_compile` for the helper, then `bash build-web.sh`.
+Ship: commit + push → GitHub Actions builds the APK (~8 min). `VERSION`/versionCode come from the build number.
+
+Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI builds from main.
+Last shipped: (see `git log --oneline -3`)
+
+Recent changes (newest first)
+- 2026-12-14 Cost work: ranked+budgeted memory injection (+`recall_memories` tool), tool
+  output cap 8000 chars, old reasoning blocks not re-sent, compaction default 60000→30000
+  tokens and a cheaper summary call; cached-token + peak-prompt instrumentation in Spending.
+
+Known problems
+- Parallel turns can write to this repo at once (app auto-resume after an interruption):
+  `git fetch` and check `origin/main` before editing.
+- `:app` cannot be built in Termux (no Android SDK); only CI verifies the app module.
+
+Next steps
+- Confirm the default model (the cheap-default commit dcca9c3 is reverted on main).
+- Watch the Spending line: avg input tokens/call + cached % after a day of use.

@@ -77,7 +77,7 @@ const DEFAULTS = {
   imageModel: "google/gemini-3.1-flash-image",
   whisperModel: "base",
   fallbackModel: "deepseek/deepseek-v4-pro",
-  compactAt: 60000,
+  compactAt: 30000,
   dailyBudget: 0,
   monthlyBudget: 0,
   taskWarn: 0.5,
@@ -951,12 +951,17 @@ function recordCost(amount, model, usage) {
   amount = Number(amount) || 0;
   const u = usage || {};
   const inTok = Number(u.prompt_tokens) || 0, outTok = Number(u.completion_tokens) || 0;
+  // Prompt-cache reads are reported in different places depending on the provider.
+  const cachedTok = Number((u.prompt_tokens_details || {}).cached_tokens)
+    || Number(u.prompt_cache_hit_tokens) || Number(u.cached_tokens) || 0;
   if (!amount && !inTok && !outTok) return;
   settings.usage = settings.usage || { days: {} };
   const d = (settings.usage.days[dayKey()] = settings.usage.days[dayKey()] || { total: 0, models: {}, in: 0, out: 0, calls: 0 });
   d.total += amount;
   d.in = (Number(d.in) || 0) + inTok;
   d.out = (Number(d.out) || 0) + outTok;
+  d.cached = (Number(d.cached) || 0) + cachedTok;   // how much input came from the prompt cache
+  d.peakIn = Math.max(Number(d.peakIn) || 0, inTok); // biggest single prompt that day
   d.calls = (Number(d.calls) || 0) + 1;
   const m = String(model || "other").split("/").pop();
   d.models[m] = (d.models[m] || 0) + amount;
@@ -968,13 +973,13 @@ function recordCost(amount, model, usage) {
 function spendTotals() {
   const days = (settings.usage && settings.usage.days) || {};
   const t = dayKey(), m = t.slice(0, 7);
-  let today = 0, month = 0, todayIn = 0, todayOut = 0, monthIn = 0, monthOut = 0, monthCalls = 0;
+  let today = 0, month = 0, todayIn = 0, todayOut = 0, monthIn = 0, monthOut = 0, monthCalls = 0, monthCached = 0;
   for (const [k, v] of Object.entries(days)) {
     const vin = Number(v.in) || 0, vout = Number(v.out) || 0;
     if (k === t) { today += v.total; todayIn += vin; todayOut += vout; }
-    if (k.startsWith(m)) { month += v.total; monthIn += vin; monthOut += vout; monthCalls += Number(v.calls) || 0; }
+    if (k.startsWith(m)) { month += v.total; monthIn += vin; monthOut += vout; monthCalls += Number(v.calls) || 0; monthCached += Number(v.cached) || 0; }
   }
-  return { today, month, todayIn, todayOut, monthIn, monthOut, monthCalls };
+  return { today, month, todayIn, todayOut, monthIn, monthOut, monthCalls, monthCached };
 }
 let storeTimer = null;
 function saveStoreSoon() { clearTimeout(storeTimer); storeTimer = setTimeout(() => saveStore(), 800); }
@@ -991,13 +996,14 @@ function cmpHtml(tin, tout, paid, calls) {
 }
 function renderUsage() {
   const days = (settings.usage && settings.usage.days) || {};
-  const { today, month, monthIn, monthOut, monthCalls } = spendTotals();
+  const { today, month, monthIn, monthOut, monthCalls, monthCached } = spendTotals();
   const last = Object.keys(days).sort().reverse().slice(0, 14);
   const models = {};
   for (const [k, v] of Object.entries(days)) if (k.startsWith(dayKey().slice(0, 7))) for (const [mm, c] of Object.entries(v.models || {})) models[mm] = (models[mm] || 0) + c;
   const ncol = (v) => `<td class="ngn">₦${naira(v)}</td>`;
   $("usage-box").innerHTML = `<div class="usage-tot"><div><b>${money(today)}</b><span>₦${naira(today)} · today</span></div><div><b>${money(month)}</b><span>₦${naira(month)} · this month</span></div></div>
     <div class="hint">At ₦${ngnRate()}/$1 (change it below).</div>
+    ${monthCalls ? `<div class="hint">This month: <b>${Math.round(monthIn / monthCalls).toLocaleString()}</b> input tokens per model call on average, <b>${monthCached.toLocaleString()}</b> of them (${Math.round((monthCached / Math.max(1, monthIn)) * 100)}%) came from the prompt cache. Fewer, smaller calls is what moves the bill \u2014 big tool outputs and long chats are what make it big.</div>` : ""}
     ${last.length ? `<table class="usage"><tr><th>Day</th><th>$</th><th>₦</th></tr>${last.map((k) => `<tr><td>${k}</td><td>$${days[k].total.toFixed(4)}</td>${ncol(days[k].total)}</tr>`).join("")}</table>` : '<div class="hint">No spending recorded yet.</div>'}
     ${Object.keys(models).length ? `<table class="usage"><tr><th>Model (this month)</th><th>$</th><th>₦</th></tr>${Object.entries(models).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>$${v.toFixed(4)}</td>${ncol(v)}</tr>`).join("")}</table>` : ""}
     ${cmpHtml(monthIn, monthOut, month, monthCalls)}`;
@@ -1611,7 +1617,9 @@ async function saveSettings() {
   settings.memoryOn = $("s-memoryOn").value !== "off";
   applyTheme();
   for (const f of NUM_FIELDS) settings[f] = Math.max(0, Number(String(settings[f]).replace(/[^0-9.]/g, "")) || 0);
-  if (!settings.compactAt) settings.compactAt = 60000;
+  if (!settings.compactAt) settings.compactAt = 30000;
+  // One-time move off the old 60k default: 60k-token prompts were the whole bill.
+  if (!settings.compactV2) { if (Number(settings.compactAt) === 60000) settings.compactAt = 30000; settings.compactV2 = true; }
   await saveStore();
   await checkHelper();
   updateChips();
@@ -1908,6 +1916,16 @@ async function localTool(name, args) {
     }
     hits.sort((a, b) => b.score - a.score);
     return hits.length ? hits.slice(0, 6).map((h) => "- " + h.text).join("\n") : "No past chats matched.";
+  }
+  if (name === "recall_memories") {
+    const q = String(args.query || "all").trim().toLowerCase();
+    const mems = settings.memories || [];
+    if (!mems.length) return "Nothing saved in memory yet.";
+    const terms = q === "all" ? [] : q.split(/[^a-z0-9.+#_]+/).filter((w) => w.length > 2);
+    const hits = terms.length ? mems.filter((m) => terms.some((t) => String(m.text).toLowerCase().includes(t))) : mems;
+    const list = (hits.length ? hits : mems).slice(-25)
+      .map((m) => `- [${m.id}${m.created ? ", " + new Date(m.created).toISOString().slice(0, 10) : ""}] ${m.text}`).join("\n");
+    return (hits.length ? "" : `No memory matched "${q}", so here are the newest ones.\n`) + list;
   }
   throw new Error("unknown memory tool");
 }
