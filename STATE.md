@@ -12,6 +12,10 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-14 (4): build 45 + helper 1.5.2. Every model call is appended to
+  ~/.kashmoni/usage.jsonl (helper action `usage`), so cost is measurable without the
+  Spending panel. maybeCompact can no longer re-summarise within 6 messages and the kept
+  tail is sized to ~limit/2 (was a fixed 10 messages).
 - 2026-12-14 (3): memory selection is pinned per chat (`chat.memSel`) so the system prompt
   no longer changes every turn and the prefix cache keeps hitting.
 - 2026-12-14 (2): tool results over 8000 chars are fully saved via the helper's new `clip`

@@ -1401,7 +1401,15 @@ ${rest.length} older unrelated memories (${rest.map((m) => m.id).join(", ")}) ar
     const limit = Number(settings2.compactAt) || 3e4;
     const from = chat2.summary ? chat2.summary.upto : 0;
     if (!force && estimateTokens(chat2.messages.slice(from)) < limit) return null;
-    const keep = Math.min(10, Math.max(2, chat2.messages.length - 2));
+    if (!force && chat2.lastCompact && chat2.messages.length - chat2.lastCompact.len < 6) return null;
+    const tailBudget = Math.floor(limit / 2);
+    let keep = 0, tailTok = 0;
+    for (let i = chat2.messages.length - 1; i > from && keep < 10; i--) {
+      tailTok += estimateTokens([chat2.messages[i]]);
+      if (keep >= 2 && tailTok > tailBudget) break;
+      keep++;
+    }
+    keep = Math.max(2, Math.min(10, keep));
     let cut2 = -1;
     for (let i = chat2.messages.length - keep; i > from; i--) {
       const m = chat2.messages[i];
@@ -1429,6 +1437,7 @@ ${lines.join("\n").slice(0, 6e4)}`;
     ], [], signal, platform, null);
     if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model, res.usage);
     if (res.content) chat2.summary = { text: res.content.trim(), upto: cut2 };
+    chat2.lastCompact = { len: chat2.messages.length, at: Date.now() };
     return chat2.summary || null;
   }
   var freeCooldownUntil = 0;
@@ -3147,12 +3156,32 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     return rows;
   }
   var priceOf = (row, tin, tout) => tin / 1e6 * row.in + tout / 1e6 * row.out;
+  function logUsage(amount, model, inTok, outTok, cachedTok) {
+    try {
+      const { helperUrl, helperToken } = settings;
+      if (!helperUrl || !helperToken) return;
+      let v = "";
+      try {
+        v = chrome.runtime.getManifest && chrome.runtime.getManifest().version || "";
+      } catch (e) {
+      }
+      fetch(helperUrl.replace(/\/$/, "") + "/usage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-KashMoni-Token": helperToken },
+        body: JSON.stringify({ v, model: model || "", in: inTok, out: outTok, cached: cachedTok, cost: amount }),
+        keepalive: true
+      }).catch(() => {
+      });
+    } catch (e) {
+    }
+  }
   function recordCost(amount, model, usage) {
     amount = Number(amount) || 0;
     const u = usage || {};
     const inTok = Number(u.prompt_tokens) || 0, outTok = Number(u.completion_tokens) || 0;
     const cachedTok = Number((u.prompt_tokens_details || {}).cached_tokens) || Number(u.prompt_cache_hit_tokens) || Number(u.cached_tokens) || 0;
     if (!amount && !inTok && !outTok) return;
+    void logUsage(amount, model, inTok, outTok, cachedTok);
     settings.usage = settings.usage || { days: {} };
     const d = settings.usage.days[dayKey()] = settings.usage.days[dayKey()] || { total: 0, models: {}, in: 0, out: 0, calls: 0 };
     d.total += amount;

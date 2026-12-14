@@ -934,6 +934,23 @@ function comparePrices() {
   return rows;
 }
 const priceOf = (row, tin, tout) => (tin / 1e6) * row.in + (tout / 1e6) * row.out;
+// Copy each call to the helper's usage.jsonl so the cost can be measured from outside the
+// app (the Spending panel is only reachable by hand). Best effort: never blocks a chat.
+function logUsage(amount, model, inTok, outTok, cachedTok) {
+  try {
+    const { helperUrl, helperToken } = settings;
+    if (!helperUrl || !helperToken) return;
+    let v = "";
+    try { v = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || ""; } catch (e) {}
+    fetch(helperUrl.replace(/\/$/, "") + "/usage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-KashMoni-Token": helperToken },
+      body: JSON.stringify({ v, model: model || "", in: inTok, out: outTok, cached: cachedTok, cost: amount }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch (e) {}
+}
+
 function recordCost(amount, model, usage) {
   amount = Number(amount) || 0;
   const u = usage || {};
@@ -942,6 +959,7 @@ function recordCost(amount, model, usage) {
   const cachedTok = Number((u.prompt_tokens_details || {}).cached_tokens)
     || Number(u.prompt_cache_hit_tokens) || Number(u.cached_tokens) || 0;
   if (!amount && !inTok && !outTok) return;
+  void logUsage(amount, model, inTok, outTok, cachedTok);
   settings.usage = settings.usage || { days: {} };
   const d = (settings.usage.days[dayKey()] = settings.usage.days[dayKey()] || { total: 0, models: {}, in: 0, out: 0, calls: 0 });
   d.total += amount;

@@ -377,7 +377,20 @@ async function maybeCompact(chat, settings, model, platform, signal, hooks, forc
   // window started at index 0 or below, so no cut was ever found and Compact
   // silently did nothing. Keep the last 2 messages instead, and if there is still
   // no user message to cut at, cut just before the kept tail.
-  const keep = Math.min(10, Math.max(2, chat.messages.length - 2));
+  // Don't summarise twice in a row without new material: each pass is an extra model call
+  // and it rewrites the prompt prefix (so the cache misses and the whole chat is re-read at
+  // full price). That combination made long tasks slow and ate most of the saving.
+  if (!force && chat.lastCompact && chat.messages.length - chat.lastCompact.len < 6) return null;
+  // Size the kept tail instead of fixing it at 10 messages: stop once the tail is about half
+  // the limit, so one pass actually brings the chat back under it.
+  const tailBudget = Math.floor(limit / 2);
+  let keep = 0, tailTok = 0;
+  for (let i = chat.messages.length - 1; i > from && keep < 10; i--) {
+    tailTok += estimateTokens([chat.messages[i]]);
+    if (keep >= 2 && tailTok > tailBudget) break;
+    keep++;
+  }
+  keep = Math.max(2, Math.min(10, keep));
   let cut = -1;
   for (let i = chat.messages.length - keep; i > from; i--) {
     const m = chat.messages[i];
@@ -401,6 +414,7 @@ async function maybeCompact(chat, settings, model, platform, signal, hooks, forc
   ], [], signal, platform, null);
   if (hooks.onCost) hooks.onCost(Number((res.usage || {}).cost) || 0, res.model || model, res.usage);
   if (res.content) chat.summary = { text: res.content.trim(), upto: cut };
+  chat.lastCompact = { len: chat.messages.length, at: Date.now() };
   return chat.summary || null;
 }
 
