@@ -100,7 +100,7 @@ public class MainActivity extends Activity {
     private static final List<JSONObject> consoleLog = new ArrayList<>();
     private static final List<JSONObject> netLog = new ArrayList<>();
     private static final Set<String> cancelled = ConcurrentHashMap.newKeySet();
-    private ValueCallback<Uri[]> fileCallback;
+    private static ValueCallback<Uri[]> fileCallback;
     private static final int PICK_FILES = 42;
     private static final int VOICE = 43;
     private static final int MIC_PERMISSION = 44;
@@ -110,7 +110,7 @@ public class MainActivity extends Activity {
     private int silentRetries = 0;
     private final StringBuilder voiceText = new StringBuilder();
     private static final int CAPTURE_PHOTO = 44;
-    private Uri cameraOutputUri;
+    private static Uri cameraOutputUri;
     private String voiceId = null;
     // Reading aloud must survive the screen being thrown away too (it runs on the app context)
     private static TextToSpeech tts;
@@ -211,40 +211,10 @@ public class MainActivity extends Activity {
         // keep the chat page running at full priority when the app is in the background
         if (newChat) chatView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         chatView.setWebChromeClient(new WebChromeClient() {
-            // 📎 attach button: open Android's file picker
-            // 📷 camera button: when the input asks for capture, open the camera app
+            // 📎 attach button / any <input type=file>: open Android's picker (camera when capture is asked for)
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (fileCallback != null) fileCallback.onReceiveValue(null);
-                fileCallback = callback;
-                if (params != null && params.isCaptureEnabled()) {
-                    Uri out = createCameraUri();
-                    Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                    if (out != null && cam.resolveActivity(getPackageManager()) != null) {
-                        cameraOutputUri = out;
-                        cam.putExtra(MediaStore.EXTRA_OUTPUT, out);
-                        cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        try {
-                            startActivityForResult(cam, CAPTURE_PHOTO);
-                            return true;
-                        } catch (Exception ignored) {
-                            cameraOutputUri = null;
-                        }
-                    } else if (out != null) {
-                        try { getContentResolver().delete(out, null, null); } catch (Exception ignored) { }
-                    }
-                }
-                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                try {
-                    startActivityForResult(Intent.createChooser(i, "Attach files"), PICK_FILES);
-                } catch (Exception e) {
-                    fileCallback = null;
-                    return false;
-                }
-                return true;
+                return handleFileChooser(callback, params);
             }
         });
         chatView.setWebViewClient(new WebViewClient() {
@@ -311,6 +281,41 @@ public class MainActivity extends Activity {
         }
         fileCallback.onReceiveValue(result);
         fileCallback = null;
+    }
+
+    // Shared by the chat page and the built-in browser: a page's <input type=file> opens Android's
+    // picker, or the camera app when the input has capture="environment".
+    private boolean handleFileChooser(ValueCallback<Uri[]> callback, FileChooserParams params) {
+        if (fileCallback != null) fileCallback.onReceiveValue(null);
+        fileCallback = callback;
+        if (params != null && params.isCaptureEnabled()) {
+            Uri out = createCameraUri();
+            Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            if (out != null && cam.resolveActivity(getPackageManager()) != null) {
+                cameraOutputUri = out;
+                cam.putExtra(MediaStore.EXTRA_OUTPUT, out);
+                cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    startActivityForResult(cam, CAPTURE_PHOTO);
+                    return true;
+                } catch (Exception ignored) {
+                    cameraOutputUri = null;
+                }
+            } else if (out != null) {
+                try { getContentResolver().delete(out, null, null); } catch (Exception ignored) { }
+            }
+        }
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(Intent.createChooser(i, "Attach files"), PICK_FILES);
+        } catch (Exception e) {
+            fileCallback = null;
+            return false;
+        }
+        return true;
     }
 
     // Creates an empty image row in the gallery that the camera app can write into.
@@ -496,6 +501,12 @@ public class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(true);
 
         browserView.setWebChromeClient(new WebChromeClient() {
+            // <input type=file> on a web page (upload buttons, Google Lens "Gallery"/"Camera"/"Files")
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                return handleFileChooser(callback, params);
+            }
+
             @Override
             public void onProgressChanged(WebView view, int p) {
                 pageProgress = p;
