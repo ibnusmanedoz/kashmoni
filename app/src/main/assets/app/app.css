@@ -612,6 +612,9 @@ table.usage { width: 100%; margin-bottom: 12px; font-size: 12.5px; border: 1px s
 .pill.effort.deep { color: var(--accent); }
 #btn-compact { margin-left: 8px; }
 #btn-compact.busy { opacity: .45; pointer-events: none; }
+
+/* ---------- full screen tab mode (the ⛶ button opens the chat in a normal browser tab) ---------- */
+body.full-tab .messages, body.full-tab .composer { max-width: 900px; }
 /* =====================================================================
    Phone-only adjustments, added after pc/extension/sidepanel.css.
    build-web.sh joins the two into web/app.css - edit THIS file (not

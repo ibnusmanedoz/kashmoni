@@ -2077,6 +2077,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   };
   ICON.plus = '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   ICON.play = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor"/></svg>';
+  ICON.full = '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+  ICON.panel = '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>';
   function applyTheme() {
     const t = settings.theme || "auto";
     if (t === "auto") document.documentElement.removeAttribute("data-theme");
@@ -2176,6 +2178,29 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     }
   }
   window.addEventListener("pagehide", flushChats);
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
+    let syncTimer = null;
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area !== "local" || running || draft) return;
+      if (ch.km_settings && ch.km_settings.newValue) {
+        settings = { ...DEFAULTS, ...ch.km_settings.newValue };
+        applyTheme();
+      }
+      if (!ch.km_chats && !ch.km_current) return;
+      const nc = (ch.km_chats ? ch.km_chats.newValue : chats) || {};
+      const ncur = ch.km_current ? ch.km_current.newValue : current;
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        if (running || draft) return;
+        if (ncur === current && JSON.stringify(nc) === JSON.stringify(chats)) return;
+        chats = nc;
+        current = ncur && nc[ncur] ? ncur : null;
+        render();
+        renderHistory();
+        renderProjectChip();
+      }, 400);
+    });
+  }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) flushChats();
   });
@@ -4614,6 +4639,73 @@ Fix the code and call create_3d_model again.`;
     t.style.height = "auto";
     t.style.height = Math.min(t.scrollHeight, 180) + "px";
   }
+  var FULL_TAB = /[?&]full=1/.test(location.search);
+  var EXT_TABS = typeof chrome !== "undefined" && !!chrome.tabs && PLATFORM.name === "extension";
+  var myWindowId = null;
+  async function closeMe() {
+    try {
+      window.close();
+    } catch {
+    }
+    setTimeout(async () => {
+      try {
+        const t = await chrome.tabs.getCurrent();
+        if (t && t.id != null) chrome.tabs.remove(t.id);
+      } catch {
+      }
+    }, 300);
+  }
+  function initFullScreen() {
+    const b = $("btn-full");
+    if (!b) return;
+    if (!EXT_TABS) {
+      b.classList.add("hidden");
+      return;
+    }
+    b.onclick = toggleFullScreen;
+    if (FULL_TAB) {
+      b.innerHTML = ICON.panel;
+      b.title = "Back to the side panel";
+      document.body.classList.add("full-tab");
+      chrome.windows.getCurrent().then((w) => {
+        myWindowId = w.id;
+      }).catch(() => {
+      });
+    }
+  }
+  async function toggleFullScreen() {
+    flushChats();
+    if (!FULL_TAB) {
+      try {
+        const props = { url: chrome.runtime.getURL("sidepanel.html?full=1") };
+        const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (t) {
+          props.windowId = t.windowId;
+          props.index = t.index + 1;
+        }
+        await chrome.tabs.create(props);
+        try {
+          if (chrome.sidePanel && chrome.sidePanel.close && props.windowId) await chrome.sidePanel.close({ windowId: props.windowId });
+          else window.close();
+        } catch {
+          try {
+            window.close();
+          } catch {
+          }
+        }
+      } catch (e) {
+        setStatus("Could not open a full screen tab: " + e.message);
+      }
+      return;
+    }
+    try {
+      const w = myWindowId ? { id: myWindowId } : await chrome.windows.getCurrent();
+      await chrome.sidePanel.open({ windowId: w.id });
+      closeMe();
+    } catch (e) {
+      setStatus("Click the Kash Moni icon in the toolbar to open the side panel.");
+    }
+  }
   function copyText(t) {
     const ta = document.createElement("textarea");
     ta.value = t;
@@ -4997,6 +5089,7 @@ Fix the code and call create_3d_model again.`;
     if (PLATFORM.name === "android" && ic && ic.interrupted && Date.now() - (ic.updated || 0) < 12 * 60 * 60 * 1e3)
       setTimeout(() => resumeInterrupted(true), 1500);
     wire();
+    initFullScreen();
     render();
     renderProjectChip();
     updateSpeakChip();

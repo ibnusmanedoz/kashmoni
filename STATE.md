@@ -12,6 +12,10 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-16: full screen mode — `#btn-full` in the header opens `sidepanel.html?full=1` in a
+  normal tab (`initFullScreen`/`toggleFullScreen` in sidepanel.js, button hidden outside the
+  extension build, `.full-tab` CSS widens to 900px, storage sync between idle copies).
+  Extension path not yet click-tested in Brave; phone side verified (button hidden, no errors).
 - 2026-12-14 (5): build 46 switches the default model to ~deepseek/deepseek-flash-latest
   ($0.026/$0.26/$0.0013 per M) with the old v4.1-flash kept as the one-tap strong model;
   migrations modelV2/strongV2/pickV2. Only "Auto" pick is dropped (free-first = slow).
