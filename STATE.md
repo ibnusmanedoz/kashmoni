@@ -12,6 +12,12 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-16 (2): browser upload/camera fixed (build 48, commit 8289f92) — the browser
+  WebView's WebChromeClient now overrides onShowFileChooser and calls the shared
+  handleFileChooser() in MainActivity.java (was: any <input type=file> on a page, e.g.
+  Google AI Mode + sheet Gallery/Camera/Files, silently did nothing). fileCallback and
+  cameraOutputUri are static so a result survives activity recreation. Known gap: no
+  onPermissionRequest in the browser, so getUserMedia camera/mic on a page is still refused.
 - 2026-12-16: full screen mode — `#btn-full` in the header opens `sidepanel.html?full=1` in a
   normal tab (`initFullScreen`/`toggleFullScreen` in sidepanel.js, button hidden outside the
   extension build, `.full-tab` CSS widens to 900px, storage sync between idle copies).
