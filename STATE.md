@@ -17,7 +17,8 @@ Recent changes (newest first)
   phone stayed on build 47 (browser ignores <input type=file>, chooser callback lost on
   recreation). Import added + CAPTURE_PHOTO request code 44→45 (clashed with MIC_PERMISSION).
   Commit 0393e1a; CI green, release build-49 (versionCode 149) published 04:57 UTC.
-  Test page: filepick-test/ served on :8912 (process `picktest`).
+  Verified on the phone 2026-12-17 06:10: test page filepick-test/ picks and reads files
+  (label input: 2 files, mp4+jpg; button click(): mp4+md, byte heads read OK). Server stopped.
 - 2026-12-16 (2): browser upload/camera fixed (build 48, commit 8289f92) — the browser
   WebView's WebChromeClient now overrides onShowFileChooser and calls the shared
   handleFileChooser() in MainActivity.java (was: any <input type=file> on a page, e.g.
