@@ -35,6 +35,7 @@ import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebChromeClient.FileChooserParams;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -109,7 +110,7 @@ public class MainActivity extends Activity {
     private boolean voiceActive = false;
     private int silentRetries = 0;
     private final StringBuilder voiceText = new StringBuilder();
-    private static final int CAPTURE_PHOTO = 44;
+    private static final int CAPTURE_PHOTO = 45;
     private static Uri cameraOutputUri;
     private String voiceId = null;
     // Reading aloud must survive the screen being thrown away too (it runs on the app context)
