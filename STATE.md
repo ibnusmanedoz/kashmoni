@@ -12,6 +12,12 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-17: file-chooser actually shipped — the 12-16 build 48 failed CI on a missing
+  `import android.webkit.WebChromeClient.FileChooserParams;` in MainActivity.java, so the
+  phone stayed on build 47 (browser ignores <input type=file>, chooser callback lost on
+  recreation). Import added + CAPTURE_PHOTO request code 44→45 (clashed with MIC_PERMISSION).
+  Commit 0393e1a; CI green, release build-49 (versionCode 149) published 04:57 UTC.
+  Test page: filepick-test/ served on :8912 (process `picktest`).
 - 2026-12-16 (2): browser upload/camera fixed (build 48, commit 8289f92) — the browser
   WebView's WebChromeClient now overrides onShowFileChooser and calls the shared
   handleFileChooser() in MainActivity.java (was: any <input type=file> on a page, e.g.
