@@ -155,7 +155,15 @@ export const RISKY_WORDS = /\b(buy|pay|payment|purchase|checkout|check out|place
 export const RISKY_CMD = /(\brm\s+-[a-z]*[rf]|\bsudo\b|\bmkfs|\bdd\s+if=|\bshutdown\b|\breboot\b|\bgit\s+push\b|\bnpm\s+publish\b|\bchmod\s+-R\b|\bchown\b|>\s*\/dev\/|\bcurl\b[^|]*\|\s*(ba)?sh|\bwget\b[^|]*\|\s*(ba)?sh|:\(\)\s*\{)/i;
 
 // ------------------------------------------------------------------ helpers
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal && signal.aborted) { reject(new DOMException("Stopped", "AbortError")); return; }
+  const t = setTimeout(() => {
+    if (signal) signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  const onAbort = () => { clearTimeout(t); reject(new DOMException("Stopped", "AbortError")); };
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+});
 
 let workingTabId = null; // last tab the agent worked with
 
@@ -638,7 +646,7 @@ export async function runTool(name, args, ctx) {
     }
     case "wait": {
       const s = Math.max(0, Math.min(Number(args.seconds) || 1, 60));
-      await sleep(s * 1000);
+      await sleep(s * 1000, ctx.signal);
       return `Waited ${s}s.`;
     }
 

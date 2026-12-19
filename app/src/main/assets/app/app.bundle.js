@@ -276,7 +276,21 @@
   }
   var RISKY_WORDS = /\b(buy|pay|payment|purchase|checkout|check out|place order|order now|subscribe|delete|remove|send|submit|confirm|transfer|withdraw|publish|post|tweet|sign up|register|unsubscribe|deactivate|close account|cancel (my )?(account|subscription|order)|donate|book now|reserve)\b/i;
   var RISKY_CMD = /(\brm\s+-[a-z]*[rf]|\bsudo\b|\bmkfs|\bdd\s+if=|\bshutdown\b|\breboot\b|\bgit\s+push\b|\bnpm\s+publish\b|\bchmod\s+-R\b|\bchown\b|>\s*\/dev\/|\bcurl\b[^|]*\|\s*(ba)?sh|\bwget\b[^|]*\|\s*(ba)?sh|:\(\)\s*\{)/i;
-  var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep = (ms, signal) => new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(new DOMException("Stopped", "AbortError"));
+      return;
+    }
+    const t = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new DOMException("Stopped", "AbortError"));
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
   var workingTabId = null;
   async function resolveTab(tab_id) {
     if (tab_id) {
@@ -829,7 +843,7 @@ ${code}
       }
       case "wait": {
         const s = Math.max(0, Math.min(Number(args.seconds) || 1, 60));
-        await sleep(s * 1e3);
+        await sleep(s * 1e3, ctx.signal);
         return `Waited ${s}s.`;
       }
       // ---------------- web
@@ -1164,6 +1178,24 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
     });
   }
   var hasFileParts = (messages) => messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.type === "file"));
+  function raceAbort(p, signal) {
+    if (!signal) return p;
+    if (signal.aborted) return Promise.reject(new DOMException("Stopped", "AbortError"));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(new DOMException("Stopped", "AbortError"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      p.then(
+        (v) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(v);
+        },
+        (e) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(e);
+        }
+      );
+    });
+  }
   function waitForNetwork(signal, pause) {
     return new Promise((resolve, reject) => {
       const g = globalThis;
@@ -1478,7 +1510,7 @@ ${lines.join("\n").slice(0, 6e4)}`;
     };
     for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) throw new DOMException("Stopped", "AbortError");
-      if (hooks.beforeStep) await hooks.beforeStep(taskCost);
+      if (hooks.beforeStep) await raceAbort(Promise.resolve().then(() => hooks.beforeStep(taskCost)), signal);
       try {
         await maybeCompact(chat2, settings2, model, platform, signal, { ...hooks, onCost: (c, m, u2) => addCost(c, m, u2) });
       } catch (e) {
@@ -1521,7 +1553,8 @@ ${lines.join("\n").slice(0, 6e4)}`;
         try {
           const lastUser = [...chat2.messages].reverse().find((m) => m.role === "user" && !m.auto);
           const attachedImages = lastUser && Array.isArray(lastUser.content) ? lastUser.content.filter((p) => p.type === "image_url").map((p) => p.image_url.url) : [];
-          const out = LOCAL_NAMES.has(name) && hooks.localTool ? await hooks.localTool(name, args) : await platform.runTool(name, args, { settings: settings2, signal, confirm: hooks.confirm, http: platform.http, helperOk: helperOk2, attachedImages });
+          const wait = LOCAL_NAMES.has(name) && hooks.localTool ? Promise.resolve().then(() => hooks.localTool(name, args)) : Promise.resolve().then(() => platform.runTool(name, args, { settings: settings2, signal, confirm: hooks.confirm, http: platform.http, helperOk: helperOk2, attachedImages }));
+          const out = await raceAbort(wait, signal);
           if (out && typeof out === "object" && (out.image || out.artifact)) {
             content = out.text;
             if (out.image) images.push({ name, url: out.image });
@@ -1598,22 +1631,32 @@ ${lines.join("\n").slice(0, 6e4)}`;
       bridge()[fnName](id, ...args);
     });
   }
-  function abortable(promise, signal) {
-    if (!signal) return promise;
-    if (signal.aborted) return Promise.reject(new DOMException("Stopped", "AbortError"));
+  var aborted = () => new DOMException("Stopped", "AbortError");
+  var live = /* @__PURE__ */ new Set();
+  function callAbortable(fnName, args, signal) {
     return new Promise((resolve, reject) => {
-      const onAbort = () => reject(new DOMException("Stopped", "AbortError"));
-      signal.addEventListener("abort", onAbort, { once: true });
-      promise.then(
-        (v) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(v);
-        },
-        (e) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(e);
+      if (signal && signal.aborted) {
+        reject(aborted());
+        return;
+      }
+      const id = "n" + ++seq;
+      const onAbort = () => {
+        pending.delete(id);
+        live.delete(id);
+        try {
+          bridge().cancel(id);
+        } catch {
         }
-      );
+        reject(aborted());
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      live.add(id);
+      pending.set(id, (v) => {
+        live.delete(id);
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      });
+      bridge()[fnName](id, ...args);
     });
   }
   var native = {
@@ -1621,7 +1664,7 @@ ${lines.join("\n").slice(0, 6e4)}`;
     async http(url, opts = {}) {
       const headers = {};
       if (opts.headers) for (const [k, v] of Object.entries(opts.headers)) headers[k] = String(v);
-      const r = await abortable(call("http", opts.method || "GET", String(url), JSON.stringify(headers), opts.body || "", opts.timeout || 300), opts.signal);
+      const r = await callAbortable("http", [opts.method || "GET", String(url), JSON.stringify(headers), opts.body || "", opts.timeout || 300], opts.signal);
       if (r.error) throw new TypeError("Failed to fetch: " + r.error);
       const h = r.headers || {};
       return {
@@ -1637,25 +1680,31 @@ ${lines.join("\n").slice(0, 6e4)}`;
       const headers = {};
       if (opts.headers) for (const [k, v] of Object.entries(opts.headers)) headers[k] = String(v);
       const id = "s" + ++seq;
+      const signal = opts.signal;
+      if (signal && signal.aborted) return Promise.reject(aborted());
       streams.set(id, onLine);
-      const p = new Promise((resolve, reject) => {
-        pending.set(id, (r) => {
-          streams.delete(id);
-          if (r.error) reject(new TypeError("Failed to fetch: " + r.error));
-          else resolve({ status: r.status, text: r.body || "" });
-        });
-        if (opts.signal) opts.signal.addEventListener("abort", () => {
+      live.add(id);
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
           try {
             bridge().cancel(id);
           } catch {
           }
           streams.delete(id);
           pending.delete(id);
-          reject(new DOMException("Stopped", "AbortError"));
-        }, { once: true });
+          live.delete(id);
+          reject(aborted());
+        };
+        if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        pending.set(id, (r) => {
+          streams.delete(id);
+          live.delete(id);
+          if (signal) signal.removeEventListener("abort", onAbort);
+          if (r.error) reject(new TypeError("Failed to fetch: " + r.error));
+          else resolve({ status: r.status, text: r.body || "" });
+        });
         bridge().httpStream(id, opts.method || "POST", String(url), JSON.stringify(headers), opts.body || "");
       });
-      return p;
     },
     browser(action, args = {}) {
       return call("browser", action, JSON.stringify(args));
@@ -1669,6 +1718,29 @@ ${lines.join("\n").slice(0, 6e4)}`;
       const r = await call("saveFile", filename, base64);
       if (r.error) throw new Error(r.error);
       return r.path;
+    },
+    // Cut every HTTP request still running in the app (Stop button). The JS side has already
+    // been rejected by abort(); this makes sure no thread/connection keeps going in the app.
+    cancelAll() {
+      live.clear();
+      try {
+        bridge().cancelAll();
+      } catch {
+      }
+    },
+    // A freshly loaded page: nothing from an earlier page should still be running in Java.
+    reset() {
+      pending.clear();
+      streams.clear();
+      live.clear();
+      try {
+        bridge().cancelAll();
+      } catch {
+      }
+      try {
+        bridge().taskBusy(false);
+      } catch {
+      }
     },
     taskBusy(on) {
       try {
@@ -1757,7 +1829,21 @@ ${lines.join("\n").slice(0, 6e4)}`;
   };
 
   // web/tools-android.js
-  var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep2 = (ms, signal) => new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(new DOMException("Stopped", "AbortError"));
+      return;
+    }
+    const t = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new DOMException("Stopped", "AbortError"));
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
   var KEEP = [
     "open_url",
     "read_page",
@@ -2018,7 +2104,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       }
       case "wait": {
         const sec = Math.max(0, Math.min(Number(args.seconds) || 1, 60));
-        await sleep2(sec * 1e3);
+        await sleep2(sec * 1e3, ctx.signal);
         return `Waited ${sec}s.`;
       }
       case "show_browser": {
@@ -2044,6 +2130,10 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     appBuild: async () => native.appBuild(),
     busy: (on) => native.taskBusy(on),
     // foreground service keeps the task alive when minimised
+    cancelAll: () => native.cancelAll(),
+    // Stop: also cut HTTP connections inside the app
+    reset: () => native.reset(),
+    // fresh page: nothing from an earlier page is still running
     openExternal: (url) => native.openExternal(url),
     showBrowser: () => native.showBrowser(),
     voiceInput: () => native.voiceInput(),
@@ -2356,15 +2446,15 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}</div>`).join("");
     return `<div class="live-steps" data-id="${group.id}">${notes}${hidden ? `<div class="lmore">${hidden} earlier step${hidden > 1 ? "s" : ""}</div>` : ""}${rows.join("")}</div>`;
   }
-  function renderWork(group, live) {
+  function renderWork(group, live2) {
     const steps = group.steps;
-    if (live) return renderLive(group);
+    if (live2) return renderLive(group);
     if (!steps.length && !group.notes.length) return "";
     const done = steps.filter((x) => x.result).length;
     const errors = steps.filter((x) => x.result && /^Error:/.test(x.result.content)).length;
     const now = steps.find((x) => !x.result);
     let label;
-    if (live) label = now ? stepLabel(now.name, now.args) + "…" : "Thinking…";
+    if (live2) label = now ? stepLabel(now.name, now.args) + "…" : "Thinking…";
     else label = `Worked · ${steps.length} step${steps.length === 1 ? "" : "s"}${errors ? ` · ${errors} hit an error` : ""}`;
     const rows = steps.map((x) => {
       const st = !x.result ? "pending" : /^Error:/.test(x.result.content) ? "err" : "ok";
@@ -2375,8 +2465,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     }).join("");
     const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}${msgActions(n.i, "ai")}</div>`).join("");
     const imgs = group.images.map((u) => `<img src="${u}" alt="screenshot">`).join("");
-    return `<details class="work ${live ? "live" : ""}" data-id="${group.id}" ${openSteps.has(group.id) ? "open" : ""}>
-    <summary>${live ? '<span class="spin"></span>' : '<span class="tick">✓</span>'}<span class="wl">${escapeHtml(label)}</span><span class="wc">${live ? `${done}/${steps.length || 1}` : "details"}</span></summary>
+    return `<details class="work ${live2 ? "live" : ""}" data-id="${group.id}" ${openSteps.has(group.id) ? "open" : ""}>
+    <summary>${live2 ? '<span class="spin"></span>' : '<span class="tick">✓</span>'}<span class="wl">${escapeHtml(label)}</span><span class="wc">${live2 ? `${done}/${steps.length || 1}` : "details"}</span></summary>
     <div class="wbody">${notes}${rows}${imgs ? `<div class="wimgs">${imgs}</div>` : ""}</div></details>`;
   }
   var DOC_ICON = { pdf: "📕", docx: "📘", xlsx: "📗", pptx: "📙", csv: "📊", md: "📝", image: "🖼", zip: "🗜", json: "🧾", text: "📄", html: "🌐", rtf: "📄", legacy: "📎", ods: "📗", odp: "📙", other: "📄" };
@@ -2647,7 +2737,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     };
   }
   function syncSendBtn() {
-    const stop = !!running && current === runChatId;
+    const stop = !!running;
     const b = $("btn-send");
     if (b.classList.contains("stop") === stop) return;
     b.classList.toggle("stop", stop);
@@ -2679,8 +2769,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     let html = "";
     let group = null;
     const newGroup = () => ({ id: "", steps: [], notes: [], images: [], artifacts: [] });
-    const flush = (live2) => {
-      if (group) html += renderWork(group, live2) + group.artifacts.map(artifactCard).join("");
+    const flush = (live3) => {
+      if (group) html += renderWork(group, live3) + group.artifacts.map(artifactCard).join("");
       group = null;
     };
     const msgs = c.messages;
@@ -2728,11 +2818,11 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
       html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
     if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
-    const live = box.querySelector(".msg.ai.streaming[data-live]");
+    const live2 = box.querySelector(".msg.ai.streaming[data-live]");
     const sameList = lastCommit === html;
     if (sameList) {
-      if (writing && !live) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>`);
-      else if (!writing && live) live.remove();
+      if (writing && !live2) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>`);
+      else if (!writing && live2) live2.remove();
     } else {
       box.innerHTML = html + (writing ? `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>` : "");
       lastCommit = html;
@@ -3081,6 +3171,24 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     runChat(c);
     return true;
   }
+  function stopRun() {
+    const c = chats[runChatId] || chats[current];
+    if (c) {
+      c.stopRequested = true;
+      saveChats();
+    }
+    setStatus("Stopping…");
+    try {
+      if (PLATFORM.cancelAll) PLATFORM.cancelAll();
+    } catch {
+    }
+    if (running) running.abort();
+    else if (c) {
+      c.interrupted = false;
+      render();
+      saveChats();
+    }
+  }
   async function runChat(c) {
     stopSpeaking();
     const model = currentModel();
@@ -3089,6 +3197,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     liveStatus = "Thinking…";
     c.running = true;
     c.interrupted = false;
+    c.stopRequested = false;
     saveChats();
     renderHistory();
     render();
@@ -3161,6 +3270,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       running = null;
       runChatId = null;
       c.running = false;
+      c.stopRequested = false;
       if (current !== c.id) setStatus(`Finished in “${c.title || "chat"}”`);
       renderHistory();
       $("btn-send").classList.remove("stop");
@@ -4839,7 +4949,7 @@ Fix the code and call create_3d_model again.`;
         send($("input").value);
       }
     });
-    $("btn-send").onclick = () => running && current === runChatId ? running.abort() : send($("input").value);
+    $("btn-send").onclick = () => running ? stopRun() : send($("input").value);
     const newChat = () => {
       current = null;
       render();
@@ -5081,9 +5191,17 @@ Fix the code and call create_3d_model again.`;
     }
     await load();
     applyTheme();
-    for (const c of Object.values(chats)) if (c.running) {
+    try {
+      if (PLATFORM.reset) PLATFORM.reset();
+    } catch {
+    }
+    for (const c of Object.values(chats)) {
+      if (!c.running) continue;
       c.running = false;
-      c.interrupted = true;
+      if (c.stopRequested) {
+        c.stopRequested = false;
+        c.interrupted = false;
+      } else c.interrupted = true;
     }
     const ic = chats[current];
     if (PLATFORM.name === "android" && ic && ic.interrupted && Date.now() - (ic.updated || 0) < 12 * 60 * 60 * 1e3)

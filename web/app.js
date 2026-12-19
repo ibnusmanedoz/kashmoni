@@ -17,6 +17,8 @@ const PLATFORM = {
   stream: native.stream,
   appBuild: async () => native.appBuild(),
   busy: (on) => native.taskBusy(on), // foreground service keeps the task alive when minimised
+  cancelAll: () => native.cancelAll(), // Stop: also cut HTTP connections inside the app
+  reset: () => native.reset(), // fresh page: nothing from an earlier page is still running
   openExternal: (url) => native.openExternal(url),
   showBrowser: () => native.showBrowser(),
   voiceInput: () => native.voiceInput(),
@@ -528,10 +530,10 @@ function wireScroll() {
   if (b) b.onclick = () => { follow = true; box.scrollTo({ top: box.scrollHeight, behavior: "smooth" }); lastAutoTop = box.scrollHeight; setTimeout(updateJumpBtn, 400); };
 }
 
-// The send button is a Stop button only inside the chat that's working; elsewhere it stays Send
-// (so reading another chat can't stop your task by accident).
+// The send button turns into Stop while a task is running, in any chat, so you never have to
+// hunt for the working chat to stop it.
 function syncSendBtn() {
-  const stop = !!running && current === runChatId;
+  const stop = !!running;
   const b = $("btn-send");
   if (b.classList.contains("stop") === stop) return;
   b.classList.toggle("stop", stop); b.innerHTML = stop ? ICON.stop : ICON.send; b.title = stop ? "Stop" : "Send";
@@ -908,13 +910,25 @@ function resumeInterrupted(auto) {
   return true;
 }
 
+// Stop: kill the JS side (AbortController) AND the work still running in the app itself
+// (open HTTP connections), then remember that the user asked to stop so a reload/pause
+// never auto-resumes this chat.
+function stopRun() {
+  const c = chats[runChatId] || chats[current];
+  if (c) { c.stopRequested = true; saveChats(); }
+  setStatus("Stopping…");
+  try { if (PLATFORM.cancelAll) PLATFORM.cancelAll(); } catch { /* older build */ }
+  if (running) running.abort();
+  else if (c) { c.interrupted = false; render(); saveChats(); }
+}
+
 async function runChat(c) {
   stopSpeaking();
   const model = currentModel();
   running = new AbortController();
   runChatId = c.id;
   liveStatus = "Thinking…";
-  c.running = true; c.interrupted = false; saveChats(); renderHistory();
+  c.running = true; c.interrupted = false; c.stopRequested = false; saveChats(); renderHistory();
   render();
   $("btn-send").classList.add("stop"); $("btn-send").innerHTML = ICON.stop; $("btn-send").title = "Stop";
   if (PLATFORM.busy) PLATFORM.busy(true);
@@ -962,7 +976,7 @@ async function runChat(c) {
     if (!typer.msg) typer.shown = 0;
     running = null;
     runChatId = null;
-    c.running = false;
+    c.running = false; c.stopRequested = false;
     if (current !== c.id) setStatus(`Finished in “${c.title || "chat"}”`);
     renderHistory();
     $("btn-send").classList.remove("stop"); $("btn-send").innerHTML = ICON.send; $("btn-send").title = "Send";
@@ -2223,7 +2237,7 @@ function wire() {
   $("input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); send($("input").value); }
   });
-  $("btn-send").onclick = () => (running && current === runChatId ? running.abort() : send($("input").value));
+  $("btn-send").onclick = () => (running ? stopRun() : send($("input").value));
   const newChat = () => { current = null; render(); saveChats(); renderHistory(); if (!isDocked()) closeHistory(); $("input").focus(); };
   $("btn-new").onclick = newChat;
   $("drawer-new").onclick = newChat;
@@ -2345,7 +2359,13 @@ function wire() {
   }
   await load();
   applyTheme();
-  for (const c of Object.values(chats)) if (c.running) { c.running = false; c.interrupted = true; }
+  try { if (PLATFORM.reset) PLATFORM.reset(); } catch { /* older build */ }
+  for (const c of Object.values(chats)) {
+    if (!c.running) continue;
+    c.running = false;
+    if (c.stopRequested) { c.stopRequested = false; c.interrupted = false; } // user pressed Stop
+    else c.interrupted = true;
+  }
   // On the phone the system sometimes stops the app while it is working (battery limits).
   // If that happened recently, carry the task on by itself instead of waiting for a tap.
   const ic = chats[current];

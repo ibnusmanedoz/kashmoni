@@ -101,6 +101,9 @@ public class MainActivity extends Activity {
     private static final List<JSONObject> consoleLog = new ArrayList<>();
     private static final List<JSONObject> netLog = new ArrayList<>();
     private static final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+    // Live HTTP connections by request id, so Stop can really cut them: a stalled read would
+    // otherwise keep the thread and the connection alive for good (and keep the app busy).
+    private static final Map<String, HttpURLConnection> activeHttp = new ConcurrentHashMap<>();
     private static ValueCallback<Uri[]> fileCallback;
     private static final int PICK_FILES = 42;
     private static final int VOICE = 43;
@@ -722,6 +725,8 @@ public class MainActivity extends Activity {
                 HttpURLConnection c = null;
                 try {
                     c = (HttpURLConnection) new URL(url).openConnection();
+                    activeHttp.put(id, c);
+                    if (cancelled.contains(id)) return;
                     c.setRequestMethod(method == null || method.isEmpty() ? "GET" : method);
                     c.setConnectTimeout(20000);
                     c.setReadTimeout(Math.max(10, timeoutSec) * 1000);
@@ -753,17 +758,36 @@ public class MainActivity extends Activity {
                             hdr.put(e.getKey().toLowerCase(Locale.US), e.getValue().get(0));
                     }
                     res.put("headers", hdr);
-                    done(id, res);
+                    if (!cancelled.contains(id)) done(id, res);
                 } catch (Exception e) {
-                    done(id, err(e.getClass().getSimpleName() + ": " + e.getMessage()));
+                    if (!cancelled.contains(id)) done(id, err(e.getClass().getSimpleName() + ": " + e.getMessage()));
                 } finally {
+                    activeHttp.remove(id);
+                    cancelled.remove(id);
                     if (c != null) c.disconnect();
                 }
             }).start();
         }
 
         @JavascriptInterface
-        public void cancel(String id) { cancelled.add(id); }
+        public void cancel(String id) {
+            cancelled.add(id);
+            disconnect(id);
+        }
+
+        /** Stop everything that is still in flight (the Stop button, or a fresh page). */
+        @JavascriptInterface
+        public void cancelAll() {
+            for (String id : new ArrayList<>(activeHttp.keySet())) cancel(id);
+            cancelled.retainAll(activeHttp.keySet());
+        }
+
+        /** Cut a live connection; its blocked read throws at once. Never block the JS thread. */
+        private void disconnect(String id) {
+            final HttpURLConnection c = activeHttp.get(id);
+            if (c == null) return;
+            new Thread(() -> { try { c.disconnect(); } catch (Exception ignored) { } }).start();
+        }
 
         /** A task started/finished: keep the app alive in the background while it runs. */
         @JavascriptInterface
@@ -836,6 +860,8 @@ public class MainActivity extends Activity {
                 HttpURLConnection c = null;
                 try {
                     c = (HttpURLConnection) new URL(url).openConnection();
+                    activeHttp.put(id, c);
+                    if (cancelled.contains(id)) return;
                     c.setRequestMethod(method == null || method.isEmpty() ? "POST" : method);
                     c.setConnectTimeout(20000);
                     c.setReadTimeout(300000);
@@ -859,7 +885,7 @@ public class MainActivity extends Activity {
                     if (status >= 400) {
                         InputStream es = c.getErrorStream();
                         res.put("body", es == null ? "" : new String(readAll(es), StandardCharsets.UTF_8));
-                        done(id, res);
+                        if (!cancelled.contains(id)) done(id, res);
                         return;
                     }
                     try (BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
@@ -884,11 +910,12 @@ public class MainActivity extends Activity {
                             callJs("window.KMNative && KMNative.chunk(" + JSONObject.quote(id) + "," + JSONObject.quote(batch.toString()) + ")");
                         }
                     }
-                    cancelled.remove(id);
-                    done(id, res);
+                    if (!cancelled.contains(id)) done(id, res);
                 } catch (Exception e) {
-                    done(id, err(e.getClass().getSimpleName() + ": " + e.getMessage()));
+                    if (!cancelled.contains(id)) done(id, err(e.getClass().getSimpleName() + ": " + e.getMessage()));
                 } finally {
+                    activeHttp.remove(id);
+                    cancelled.remove(id);
                     if (c != null) c.disconnect();
                 }
             }).start();

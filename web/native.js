@@ -39,14 +39,28 @@ function call(fnName, ...args) {
   });
 }
 
-function abortable(promise, signal) {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(new DOMException("Stopped", "AbortError"));
+const aborted = () => new DOMException("Stopped", "AbortError");
+const live = new Set(); // ids of native requests still in flight (so Stop can cut them)
+
+// A bridge call that really stops on abort: the native side is told to disconnect too.
+function callAbortable(fnName, args, signal) {
   return new Promise((resolve, reject) => {
-    const onAbort = () => reject(new DOMException("Stopped", "AbortError"));
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then((v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
-      (e) => { signal.removeEventListener("abort", onAbort); reject(e); });
+    if (signal && signal.aborted) { reject(aborted()); return; }
+    const id = "n" + (++seq);
+    const onAbort = () => {
+      pending.delete(id);
+      live.delete(id);
+      try { bridge().cancel(id); } catch { /* older app */ }
+      reject(aborted());
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    live.add(id);
+    pending.set(id, (v) => {
+      live.delete(id);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve(v);
+    });
+    bridge()[fnName](id, ...args);
   });
 }
 
@@ -55,7 +69,7 @@ export const native = {
   async http(url, opts = {}) {
     const headers = {};
     if (opts.headers) for (const [k, v] of Object.entries(opts.headers)) headers[k] = String(v);
-    const r = await abortable(call("http", opts.method || "GET", String(url), JSON.stringify(headers), opts.body || "", opts.timeout || 300), opts.signal);
+    const r = await callAbortable("http", [opts.method || "GET", String(url), JSON.stringify(headers), opts.body || "", opts.timeout || 300], opts.signal);
     if (r.error) throw new TypeError("Failed to fetch: " + r.error);
     const h = r.headers || {};
     return {
@@ -71,21 +85,25 @@ export const native = {
     const headers = {};
     if (opts.headers) for (const [k, v] of Object.entries(opts.headers)) headers[k] = String(v);
     const id = "s" + (++seq);
+    const signal = opts.signal;
+    if (signal && signal.aborted) return Promise.reject(aborted());
     streams.set(id, onLine);
-    const p = new Promise((resolve, reject) => {
+    live.add(id);
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        try { bridge().cancel(id); } catch { /* ignore */ }
+        streams.delete(id); pending.delete(id); live.delete(id);
+        reject(aborted());
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
       pending.set(id, (r) => {
-        streams.delete(id);
+        streams.delete(id); live.delete(id);
+        if (signal) signal.removeEventListener("abort", onAbort);
         if (r.error) reject(new TypeError("Failed to fetch: " + r.error));
         else resolve({ status: r.status, text: r.body || "" });
       });
-      if (opts.signal) opts.signal.addEventListener("abort", () => {
-        try { bridge().cancel(id); } catch { /* ignore */ }
-        streams.delete(id); pending.delete(id);
-        reject(new DOMException("Stopped", "AbortError"));
-      }, { once: true });
       bridge().httpStream(id, opts.method || "POST", String(url), JSON.stringify(headers), opts.body || "");
     });
-    return p;
   },
   browser(action, args = {}) { return call("browser", action, JSON.stringify(args)); },
   async download(url, filename) {
@@ -97,6 +115,18 @@ export const native = {
     const r = await call("saveFile", filename, base64);
     if (r.error) throw new Error(r.error);
     return r.path;
+  },
+  // Cut every HTTP request still running in the app (Stop button). The JS side has already
+  // been rejected by abort(); this makes sure no thread/connection keeps going in the app.
+  cancelAll() {
+    live.clear();
+    try { bridge().cancelAll(); } catch { /* older app build */ }
+  },
+  // A freshly loaded page: nothing from an earlier page should still be running in Java.
+  reset() {
+    pending.clear(); streams.clear(); live.clear();
+    try { bridge().cancelAll(); } catch { /* older app */ }
+    try { bridge().taskBusy(false); } catch { /* ignore */ }
   },
   taskBusy(on) { try { bridge().taskBusy(!!on); } catch { /* older app */ } },
   appBuild() { try { return Number(bridge().appBuild()) || 0; } catch { return 0; } },

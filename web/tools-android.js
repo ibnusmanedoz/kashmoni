@@ -6,7 +6,12 @@ import {
 } from "./shared/tools.js";
 import { native } from "./native.js";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal && signal.aborted) { reject(new DOMException("Stopped", "AbortError")); return; }
+  const t = setTimeout(() => { if (signal) signal.removeEventListener("abort", onAbort); resolve(); }, ms);
+  const onAbort = () => { clearTimeout(t); reject(new DOMException("Stopped", "AbortError")); };
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+});
 
 // Same browser tools as the extension, minus tab handling (there is one built-in browser).
 const KEEP = ["open_url", "read_page", "click", "type_text", "select_option", "press_key", "scroll", "screenshot",
@@ -230,7 +235,7 @@ export async function androidRunTool(name, args, ctx) {
     }
     case "wait": {
       const sec = Math.max(0, Math.min(Number(args.seconds) || 1, 60));
-      await sleep(sec * 1000);
+      await sleep(sec * 1000, ctx.signal);
       return `Waited ${sec}s.`;
     }
     case "show_browser": {

@@ -142,6 +142,19 @@ const hasFileParts = (messages) => messages.some((m) => Array.isArray(m.content)
 
 // Reads a streamed (SSE) response line by line with fetch.
 // Wait (up to 10 min) until the app is visible-or-allowed-to-run and online, plus a short pause.
+// Race a promise against the stop signal, so Stop works even if what we are waiting for
+// (a tool, a native browser call, a slow page) never answers by itself.
+function raceAbort(p, signal) {
+  if (!signal) return p;
+  if (signal.aborted) return Promise.reject(new DOMException("Stopped", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("Stopped", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then((v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
+      (e) => { signal.removeEventListener("abort", onAbort); reject(e); });
+  });
+}
+
 function waitForNetwork(signal, pause) {
   return new Promise((resolve, reject) => {
     const g = globalThis;
@@ -484,7 +497,7 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
   };
   for (let step = 0; step < maxSteps; step++) {
     if (signal.aborted) throw new DOMException("Stopped", "AbortError");
-    if (hooks.beforeStep) await hooks.beforeStep(taskCost);
+    if (hooks.beforeStep) await raceAbort(Promise.resolve().then(() => hooks.beforeStep(taskCost)), signal);
     try { await maybeCompact(chat, settings, model, platform, signal, { ...hooks, onCost: (c, m, u) => addCost(c, m, u) }); } catch (e) { if (e.name === "AbortError") throw e; }
     hooks.onStatus(step === 0 ? "Thinking…" : `Working… (step ${step + 1})`);
     const lastAsk = [...chat.messages].reverse().find((m) => m.role === "user" && !m.auto && typeof m.content === "string");
@@ -523,9 +536,10 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
       try {
         const lastUser = [...chat.messages].reverse().find((m) => m.role === "user" && !m.auto);
         const attachedImages = lastUser && Array.isArray(lastUser.content) ? lastUser.content.filter((p) => p.type === "image_url").map((p) => p.image_url.url) : [];
-        const out = LOCAL_NAMES.has(name) && hooks.localTool
-          ? await hooks.localTool(name, args)
-          : await platform.runTool(name, args, { settings, signal, confirm: hooks.confirm, http: platform.http, helperOk, attachedImages });
+        const wait = LOCAL_NAMES.has(name) && hooks.localTool
+          ? Promise.resolve().then(() => hooks.localTool(name, args))
+          : Promise.resolve().then(() => platform.runTool(name, args, { settings, signal, confirm: hooks.confirm, http: platform.http, helperOk, attachedImages }));
+        const out = await raceAbort(wait, signal);
         if (out && typeof out === "object" && (out.image || out.artifact)) {
           content = out.text;
           if (out.image) images.push({ name, url: out.image });

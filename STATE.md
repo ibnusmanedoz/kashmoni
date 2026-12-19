@@ -12,6 +12,13 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-19: Stop really stops (unreleased at time of writing). Stop aborted only JS while
+  Java HttpURLConnections kept running; now MainActivity has activeHttp + cancel(id) disconnect
+  + new cancelAll() bridge, native.js http is abortable (callAbortable) with cancelAll()/reset(),
+  agent.js raceAbort() around beforeStep and tool calls, wait sleep is signal-aware in tools.js
+  and tools-android.js, sidepanel stopRun() sets c.stopRequested + PLATFORM.cancelAll(), Stop
+  button shows whenever a task runs, startup skips auto-resume for a user-stopped chat and
+  calls PLATFORM.reset(). web/app.js + app.bundle.js regenerated (build-web.sh OK).
 - 2026-12-17: file-chooser actually shipped — the 12-16 build 48 failed CI on a missing
   `import android.webkit.WebChromeClient.FileChooserParams;` in MainActivity.java, so the
   phone stayed on build 47 (browser ignores <input type=file>, chooser callback lost on
