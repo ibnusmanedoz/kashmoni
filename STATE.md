@@ -12,7 +12,7 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
-- 2026-12-19: Stop really stops (unreleased at time of writing). Stop aborted only JS while
+- 2026-12-19: Stop really stops — commit fd18851, CI run 50433050443 green, APK published 02:41 UTC. Stop aborted only JS while
   Java HttpURLConnections kept running; now MainActivity has activeHttp + cancel(id) disconnect
   + new cancelAll() bridge, native.js http is abortable (callAbortable) with cancelAll()/reset(),
   agent.js raceAbort() around beforeStep and tool calls, wait sleep is signal-aware in tools.js
