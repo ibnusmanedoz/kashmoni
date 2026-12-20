@@ -12,6 +12,18 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-20 (2): build 51 STILL crashed with 3 photos. app-log.txt showed the real cause:
+  `Bridge.saveState` died in `JSONObject`/`json.getBytes(UTF_8)` — 88 MB allocation, heap
+  235/256 MB. Old chats kept every photo + generated image as base64, so state.json had grown
+  to ~88 MB and every save spawned a thread holding another full copy. Fix (commit 6be22ba,
+  CI run 52 green, release build-52 published 11:58 UTC, APK 489366 bytes): sidepanel.js
+  slimChats/slimMessage/slimContent with INLINE_KEEP=24000 — live chats keep pictures, saved
+  copies (saveChats/flushChats and the phone's saveAll in make_app_js.py) store a text marker
+  for any data URL over 24k; load() slims right after loading; artifactCard hides dropped
+  images. MainActivity loadState streams the file and cuts any JSON string > 20000 chars
+  (existing 88 MB file loads small), saveState is a single streaming writer (saveLock/
+  savePending/saveRunning, "km-save") keeping only the newest state. native.js logs
+  `KMTRACE save state <chars>` and skips >24M chars. NOT yet tested on the phone.
 - 2026-12-20: 3-photo attach crash fix — commit 3c90a4a, CI green, release build-51
   (tag build-51 = 3c90a4a) published 11:45 UTC. shrinkImage now returns a compact data URL
   plus a separate thumbnail + dimensions, attachment chips render the thumbnail (not the full
