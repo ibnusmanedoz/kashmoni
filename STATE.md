@@ -12,6 +12,14 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-20: 3-photo attach crash fix — commit 3c90a4a, CI green, release build-51
+  (tag build-51 = 3c90a4a) published 11:45 UTC. shrinkImage now returns a compact data URL
+  plus a separate thumbnail + dimensions, attachment chips render the thumbnail (not the full
+  base64 payload), kmtrace marks shrink/attach/send, MainActivity posts diagnostics + console
+  messages to a new localhost-only helper action `crashlog` (helper 1.5.2, writes
+  ~/KashMoniProjects/_logs/crash/app-log.txt, no token so it works while the app dies) and
+  recovers from WebView renderer death. Phone helper updated in place to 1.5.2 and /crashlog
+  verified 12:48. NOT yet confirmed on the phone with 3 real photos.
 - 2026-12-19: Stop really stops — commit fd18851, CI run 50433050443 green, APK published 02:41 UTC. Stop aborted only JS while
   Java HttpURLConnections kept running; now MainActivity has activeHttp + cancel(id) disconnect
   + new cancelAll() bridge, native.js http is abortable (callAbortable) with cancelAll()/reset(),
