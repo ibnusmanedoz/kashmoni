@@ -143,7 +143,13 @@ export const native = {
   loadState() {
     try { return JSON.parse(bridge().loadState() || "{}"); } catch { return {}; }
   },
-  saveState(obj) { bridge().saveState(JSON.stringify(obj)); },
+  saveState(obj) {
+    const json = JSON.stringify(obj);
+    try { if (typeof kmtrace === "function") kmtrace("save state", json.length); } catch { /* ignore */ }
+    // A state this big can't be handed to Java without running out of memory - skip it and say so.
+    if (json.length > 24000000) { try { if (typeof kmtrace === "function") kmtrace("save state SKIPPED, too big"); } catch { /* ignore */ } return; }
+    bridge().saveState(json);
+  },
   toast(msg) { try { bridge().toast(String(msg)); } catch { /* ignore */ } },
   showBrowser() { try { bridge().showBrowser(); } catch { /* ignore */ } },
   showChat() { try { bridge().showChatView(); } catch { /* ignore */ } },

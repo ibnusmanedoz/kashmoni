@@ -42,9 +42,9 @@ const PLATFORM = {
 rep('''async function load() {
   const s = await chrome.storage.local.get(["km_settings", "km_chats", "km_current"]);''', '''async function load() {
   const s = native.loadState();''')
-rep('''  saveTimer = setTimeout(() => chrome.storage.local.set({ km_chats: chats, km_current: current }), 250);''', '''  saveTimer = setTimeout(saveAll, 250);''')
+rep('''  saveTimer = setTimeout(() => chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current }), 250);''', '''  saveTimer = setTimeout(saveAll, 250);''')
 rep('''function chat() {''', '''function saveAll() {
-  native.saveState({ km_settings: settings, km_chats: chats, km_current: current });
+  native.saveState({ km_settings: settings, km_chats: slimChats(chats).chats, km_current: current });
 }
 function chat() {''')
 rep('''async function saveStore() { await chrome.storage.local.set({ km_settings: settings }); }''', '''async function saveStore() { saveAll(); }''')

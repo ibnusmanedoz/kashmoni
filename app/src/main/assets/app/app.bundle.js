@@ -1800,7 +1800,19 @@ ${lines.join("\n").slice(0, 6e4)}`;
       }
     },
     saveState(obj) {
-      bridge().saveState(JSON.stringify(obj));
+      const json = JSON.stringify(obj);
+      try {
+        if (typeof kmtrace === "function") kmtrace("save state", json.length);
+      } catch {
+      }
+      if (json.length > 24e6) {
+        try {
+          if (typeof kmtrace === "function") kmtrace("save state SKIPPED, too big");
+        } catch {
+        }
+        return;
+      }
+      bridge().saveState(json);
     },
     toast(msg) {
       try {
@@ -2248,7 +2260,80 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       setTimeout(() => saveStore(), 0);
     }
     chats = s.km_chats || {};
+    const loadedSlim = slimChats(chats);
+    if (loadedSlim.changed) {
+      chats = loadedSlim.chats;
+      setTimeout(() => {
+        try {
+          saveStore();
+        } catch {
+        }
+      }, 0);
+    }
     current = s.km_current && chats[s.km_current] ? s.km_current : null;
+  }
+  var INLINE_KEEP = 24e3;
+  var inlineTooBig = (s) => typeof s === "string" && s.length > INLINE_KEEP;
+  function slimContent(content) {
+    let hit = false;
+    const out = content.map((p) => {
+      if (p && p.type === "image_url" && p.image_url && (inlineTooBig(p.image_url.url) || !/^(data:image\/|https?:)/.test(p.image_url.url || ""))) {
+        hit = true;
+        return { type: "text", text: "[a photo the user attached - the picture itself is not kept in saved history]" };
+      }
+      if (p && p.type === "file" && p.file && inlineTooBig(p.file.file_data)) {
+        hit = true;
+        return { type: "text", text: `[attached file "${p.file.filename || "file"}" - the file itself is not kept in saved history]` };
+      }
+      return p;
+    });
+    return hit ? out : null;
+  }
+  function slimMessage(m) {
+    if (!m) return null;
+    if (Array.isArray(m.content)) {
+      const content = slimContent(m.content);
+      return content ? { ...m, content } : null;
+    }
+    if (m.role === "artifact") {
+      let hit = false, a = m;
+      if (m.kind === "image" && inlineTooBig(m.url)) {
+        a = { ...a, url: "" };
+        hit = true;
+      }
+      if (m.kind === "3d" && inlineTooBig(m.snapshot)) {
+        a = { ...a, snapshot: "" };
+        hit = true;
+      }
+      if (inlineTooBig(a.code)) {
+        a = { ...a, code: "" };
+        hit = true;
+      }
+      return hit ? a : null;
+    }
+    return null;
+  }
+  function slimChats(obj) {
+    const out = {};
+    let changed = false;
+    for (const [id, c] of Object.entries(obj || {})) {
+      if (!c || !Array.isArray(c.messages)) {
+        out[id] = c;
+        continue;
+      }
+      let any = false;
+      const messages = c.messages.map((m) => {
+        const sm = slimMessage(m);
+        if (!sm) return m;
+        any = true;
+        return sm;
+      });
+      if (any) {
+        out[id] = { ...c, messages };
+        changed = true;
+      } else out[id] = c;
+    }
+    return { chats: changed ? out : obj, changed };
   }
   var saveTimer = null;
   function refreshSidebar() {
@@ -2263,7 +2348,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     clearTimeout(saveTimer);
     try {
       if (typeof saveAll === "function") saveAll();
-      else chrome.storage.local.set({ km_chats: chats, km_current: current });
+      else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
     } catch {
     }
   }
@@ -2295,7 +2380,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     if (document.hidden) flushChats();
   });
   function saveAll() {
-    native.saveState({ km_settings: settings, km_chats: chats, km_current: current });
+    native.saveState({ km_settings: settings, km_chats: slimChats(chats).chats, km_current: current });
   }
   function chat() {
     if (!current || !chats[current]) {
@@ -2481,11 +2566,12 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     return `<div class="art-card doc-card"><div class="doc-head"><span class="doc-ic">${DOC_ICON[fileKind2] || "📄"}</span><div class="doc-meta"><b>${escapeHtml(title || "document")}</b><span>${escapeHtml(info)}</span></div></div><div class="art-bar"><span title="${escapeHtml(path || "")}">${escapeHtml(path || "")}</span><button ${btn}>👁 Open preview</button></div></div>`;
   }
   function artifactCard(a) {
+    if (a.kind === "image" && !a.url) return "";
     if (a.kind === "image") {
       return `<div class="art-card"><img class="art-img" src="${a.url}" alt="" data-full="${a.id}"><div class="art-bar"><span title="${escapeHtml(a.prompt)}">${escapeHtml(cut(a.prompt, 60))}</span><button data-dlimg="${a.id}" title="Download">⬇ Save</button></div></div>`;
     }
     if (a.kind === "3d") {
-      return `<div class="art-card"><img class="art-img" src="${a.snapshot || ""}" alt="" data-open3d="${a.id}"><div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
+      return `<div class="art-card">${a.snapshot ? `<img class="art-img" src="${a.snapshot}" alt="" data-open3d="${a.id}">` : ""}<div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
     }
     if (a.kind === "doc") return docCardHtml({ id: a.id, fileKind: a.fileKind, title: a.title, pages: a.pages, size: a.size, path: a.path });
     return "";
@@ -3092,10 +3178,10 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     pendingFiles = [];
     renderAttachments();
     if (files.length) {
-      kmtrace("send files", files.length, files.map((f) => f.kind + ":" + (f.dataUrl || f.text || "").length).join(","));
+      kmtrace2("send files", files.length, files.map((f) => f.kind + ":" + (f.dataUrl || f.text || "").length).join(","));
       await checkHelper();
       c.messages.push(await buildUserMessage(text, files));
-      kmtrace("send built");
+      kmtrace2("send built");
     } else {
       c.messages.push({ role: "user", content: text });
     }
@@ -3105,7 +3191,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     autosize();
     render();
     saveChats();
-    kmtrace("send rendered+saved");
+    kmtrace2("send rendered+saved");
     follow = true;
     typer.msg = null;
     typer.shown = 0;
@@ -4255,7 +4341,7 @@ ${tools}`;
   }
   var TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|cfg|conf|env|log|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|rb|php|java|kt|kts|go|rs|c|h|cpp|hpp|cs|swift|dart|lua|sh|bash|zsh|sql|r|pl|gradle|properties|gitignore|dockerfile)$/i;
   var MAX_TEXT = 15e4;
-  function kmtrace(...a) {
+  function kmtrace2(...a) {
     try {
       console.info("KMTRACE " + a.join(" "));
     } catch (e) {
@@ -4276,11 +4362,11 @@ ${tools}`;
     });
   }
   async function shrinkImage(f) {
-    kmtrace("shrink start", f.name, f.size, f.type);
+    kmtrace2("shrink start", f.name, f.size, f.type);
     const MAX = 1600, THUMB = 220;
     if (/gif/i.test(f.type)) {
       const url = await readAs(f, "data");
-      kmtrace("shrink gif", f.name, url.length);
+      kmtrace2("shrink gif", f.name, url.length);
       return { dataUrl: url, thumb: url, w: 0, h: 0 };
     }
     let bmp = null, img = null, objUrl = null;
@@ -4315,7 +4401,7 @@ ${tools}`;
       const srcW = bmp ? bmp.width : img.naturalWidth || img.width;
       const srcH = bmp ? bmp.height : img.naturalHeight || img.height;
       if (!srcW || !srcH) throw new Error("Empty image");
-      kmtrace("shrink decoded", f.name, srcW + "x" + srcH, small ? "small" : "big");
+      kmtrace2("shrink decoded", f.name, srcW + "x" + srcH, small ? "small" : "big");
       const thumb = fit(src, srcW, srcH, THUMB, 0.7);
       let dataUrl, w = srcW, h = srcH;
       if (small) {
@@ -4326,7 +4412,7 @@ ${tools}`;
         w = big.w;
         h = big.h;
       }
-      kmtrace("shrink done", f.name, w + "x" + h, dataUrl.length, thumb.url.length);
+      kmtrace2("shrink done", f.name, w + "x" + h, dataUrl.length, thumb.url.length);
       return { dataUrl, thumb: thumb.url, w, h };
     } finally {
       try {
@@ -4347,7 +4433,7 @@ ${tools}`;
     return n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
   }
   async function addFiles(list) {
-    kmtrace("addFiles", list.length, [...list].map((f) => `${f.name}|${f.size}|${f.type}`).join(" ; "));
+    kmtrace2("addFiles", list.length, [...list].map((f) => `${f.name}|${f.size}|${f.type}`).join(" ; "));
     for (const f of [...list]) {
       if (f.size > 5e7) {
         setStatus(`${f.name} is over 50 MB - skipped`);
@@ -4371,7 +4457,7 @@ ${tools}`;
         item.error = e.message;
       }
       item.loading = false;
-      kmtrace("addFiles item", item.name, item.kind, item.error || "ok", (item.dataUrl || item.text || "").length);
+      kmtrace2("addFiles item", item.name, item.kind, item.error || "ok", (item.dataUrl || item.text || "").length);
       renderAttachments();
     }
   }

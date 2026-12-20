@@ -131,17 +131,85 @@ async function load() {
     settings.strongModel = "deepseek/deepseek-v4.1-flash"; settings.strongV2 = 1; setTimeout(() => saveStore(), 0);
   }
   chats = s.km_chats || {};
+  // Photos / generated images arrive back from disk as inline base64 text. Strip the big ones
+  // straight away so the chat list in memory stays small (and the next save writes a small file).
+  const loadedSlim = slimChats(chats);
+  if (loadedSlim.changed) { chats = loadedSlim.chats; setTimeout(() => { try { saveStore(); } catch { /* first run */ } }, 0); }
   current = s.km_current && chats[s.km_current] ? s.km_current : null;
 }
+
+// ------------------------------------------------------------------ keeping saved state small
+// A chat message keeps the photos the user sent (and the images it generated) as base64 text.
+// Just a couple of phone photos is a megabyte of text, and history grows forever: the saved
+// state reached 88 MB, and saving it ran the phone app out of memory (heap 235/256 MB, died in
+// Bridge.saveState). The live chat keeps everything so the model still gets the pictures on
+// the next turn, but the copy that is written to disk / extension storage never carries an
+// inline payload bigger than INLINE_KEEP - the message, its text and the attachment names stay.
+const INLINE_KEEP = 24000; // chars of base64 kept inline in saved state (~18 KB of image)
+const inlineTooBig = (s) => typeof s === "string" && s.length > INLINE_KEEP;
+
+function slimContent(content) {
+  let hit = false;
+  const out = content.map((p) => {
+    // A url that is too long, or that is not a picture at all any more (the app drops huge
+    // values while reading the file), must not be sent to the model as an image.
+    if (p && p.type === "image_url" && p.image_url && (inlineTooBig(p.image_url.url) || !/^(data:image\/|https?:)/.test(p.image_url.url || ""))) {
+      hit = true;
+      return { type: "text", text: "[a photo the user attached - the picture itself is not kept in saved history]" };
+    }
+    if (p && p.type === "file" && p.file && inlineTooBig(p.file.file_data)) {
+      hit = true;
+      return { type: "text", text: `[attached file "${p.file.filename || "file"}" - the file itself is not kept in saved history]` };
+    }
+    return p;
+  });
+  return hit ? out : null;
+}
+
+function slimMessage(m) {
+  if (!m) return null;
+  if (Array.isArray(m.content)) {
+    const content = slimContent(m.content);
+    return content ? { ...m, content } : null;
+  }
+  if (m.role === "artifact") {
+    let hit = false, a = m;
+    if (m.kind === "image" && inlineTooBig(m.url)) { a = { ...a, url: "" }; hit = true; }
+    if (m.kind === "3d" && inlineTooBig(m.snapshot)) { a = { ...a, snapshot: "" }; hit = true; }
+    if (inlineTooBig(a.code)) { a = { ...a, code: "" }; hit = true; }
+    return hit ? a : null;
+  }
+  return null;
+}
+
+/** Returns { chats, changed } - chats itself when nothing needed slimming. */
+function slimChats(obj) {
+  const out = {};
+  let changed = false;
+  for (const [id, c] of Object.entries(obj || {})) {
+    if (!c || !Array.isArray(c.messages)) { out[id] = c; continue; }
+    let any = false;
+    const messages = c.messages.map((m) => {
+      const sm = slimMessage(m);
+      if (!sm) return m;
+      any = true;
+      return sm;
+    });
+    if (any) { out[id] = { ...c, messages }; changed = true; } else out[id] = c;
+  }
+  return { chats: changed ? out : obj, changed };
+}
+
 let saveTimer = null;
 function refreshSidebar() { if (isDocked() || !$("view-history").classList.contains("hidden")) renderHistory(); }
 function saveChats() {
   refreshSidebar();
   clearTimeout(saveTimer);
+  // The saved copy is slimmed; the live chats keep their pictures.
   saveTimer = setTimeout(saveAll, 250);
 }
 // Save straight away when the panel/app is closed or hidden, so the last change is never lost.
-function flushChats() { clearTimeout(saveTimer); try { if (typeof saveAll === "function") saveAll(); else chrome.storage.local.set({ km_chats: chats, km_current: current }); } catch { /* closing */ } }
+function flushChats() { clearTimeout(saveTimer); try { if (typeof saveAll === "function") saveAll(); else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current }); } catch { /* closing */ } }
 window.addEventListener("pagehide", flushChats);
 // Two copies can be open at once (side panel + a full screen tab). If this one is idle when
 // the other saves, take the other's version, so a stale copy never overwrites newer chats.
@@ -165,7 +233,7 @@ if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged)
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) flushChats(); });
 function saveAll() {
-  native.saveState({ km_settings: settings, km_chats: chats, km_current: current });
+  native.saveState({ km_settings: settings, km_chats: slimChats(chats).chats, km_current: current });
 }
 function chat() {
   if (!current || !chats[current]) {
@@ -304,11 +372,12 @@ function docCardHtml({ url, id, fileKind, title, pages, size, path }) {
 }
 
 function artifactCard(a) {
+  if (a.kind === "image" && !a.url) return "";   // picture was too big to keep in saved history
   if (a.kind === "image") {
     return `<div class="art-card"><img class="art-img" src="${a.url}" alt="" data-full="${a.id}"><div class="art-bar"><span title="${escapeHtml(a.prompt)}">${escapeHtml(cut(a.prompt, 60))}</span><button data-dlimg="${a.id}" title="Download">⬇ Save</button></div></div>`;
   }
   if (a.kind === "3d") {
-    return `<div class="art-card"><img class="art-img" src="${a.snapshot || ""}" alt="" data-open3d="${a.id}"><div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
+    return `<div class="art-card">${a.snapshot ? `<img class="art-img" src="${a.snapshot}" alt="" data-open3d="${a.id}">` : ""}<div class="art-bar"><span>${escapeHtml(a.title)}</span><button data-open3d="${a.id}">Open 3D</button><button data-glb="${a.id}">GLB</button><button data-code3d="${a.id}">Code</button></div></div>`;
   }
   if (a.kind === "doc") return docCardHtml({ id: a.id, fileKind: a.fileKind, title: a.title, pages: a.pages, size: a.size, path: a.path });
   return "";

@@ -775,25 +775,86 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ JS bridge
     public class Bridge {
 
+        // A saved string value longer than this is a photo (base64) - the old state file grew to
+        // 88 MB of them and the app died loading/saving it. Big values are dropped on the way in
+        // and the JS side slims them on the way out.
+        private static final int MAX_STATE_STRING = 20000;
+
         @JavascriptInterface
         public String loadState() {
             File f = new File(getFilesDir(), "state.json");
             if (!f.exists()) return "{}";
-            try (FileInputStream in = new FileInputStream(f)) {
-                return new String(readAll(in), StandardCharsets.UTF_8);
+            try (java.io.Reader r = new java.io.InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8)) {
+                StringBuilder sb = new StringBuilder((int) Math.min(4 * 1024 * 1024, Math.max(1024, f.length())));
+                StringBuilder cur = new StringBuilder();   // current JSON string body while it is short enough
+                char[] buf = new char[65536];
+                boolean inStr = false, esc = false, huge = false;
+                int n;
+                while ((n = r.read(buf)) > 0) {
+                    for (int i = 0; i < n; i++) {
+                        char c = buf[i];
+                        if (!inStr) {
+                            if (c == '"') { inStr = true; esc = false; huge = false; cur.setLength(0); }
+                            sb.append(c);
+                            continue;
+                        }
+                        if (esc) { esc = false; if (!huge) { cur.append(c); if (cur.length() > MAX_STATE_STRING) { huge = true; cur.setLength(0); } } continue; }
+                        if (c == '\\') { esc = true; if (!huge) cur.append(c); continue; }
+                        if (c == '"') {
+                            inStr = false;
+                            sb.append(huge ? "[photo or file dropped: too big to keep]" : cur).append('"');
+                            cur.setLength(0);
+                            continue;
+                        }
+                        if (!huge) { cur.append(c); if (cur.length() > MAX_STATE_STRING) { huge = true; cur.setLength(0); } }
+                    }
+                }
+                return sb.toString();
             } catch (Exception e) { return "{}"; }
         }
 
+        private final Object saveLock = new Object();
+        private String savePending = null;
+        private boolean saveRunning = false;
+
+        // One writer only, and it always writes the newest state: a save used to start a new
+        // thread every time, so a burst of saves held several whole copies of the state in the
+        // heap at once (heap 235/256 MB, fatal OOM in getBytes). The bytes are streamed now, so
+        // there is never a second multi-megabyte copy of the text.
         @JavascriptInterface
         public void saveState(String json) {
-            new Thread(() -> {
-                File tmp = new File(getFilesDir(), "state.json.tmp");
-                try (FileOutputStream out = new FileOutputStream(tmp)) {
-                    out.write(json.getBytes(StandardCharsets.UTF_8));
-                } catch (Exception e) { return; }
-                //noinspection ResultOfMethodCallIgnored
-                tmp.renameTo(new File(getFilesDir(), "state.json"));
-            }).start();
+            if (json == null) return;
+            synchronized (saveLock) {
+                savePending = json;
+                if (saveRunning) return;
+                saveRunning = true;
+            }
+            try {
+                new Thread(() -> {
+                    while (true) {
+                        String data;
+                        synchronized (saveLock) {
+                            data = savePending;
+                            savePending = null;
+                            if (data == null) { saveRunning = false; return; }
+                        }
+                        if (data.length() > 4000000) diag("SAVE STATE still big: " + data.length() + " chars");
+                        File tmp = new File(getFilesDir(), "state.json.tmp");
+                        try (java.io.Writer w = new java.io.OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
+                            w.write(data);
+                        } catch (Throwable e) {
+                            diag("SAVE STATE failed (" + data.length() + " chars): " + e);
+                            synchronized (saveLock) { savePending = null; saveRunning = false; }
+                            return;
+                        }
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.renameTo(new File(getFilesDir(), "state.json"));
+                    }
+                }, "km-save").start();
+            } catch (Throwable t) {
+                synchronized (saveLock) { saveRunning = false; }
+                diag("SAVE STATE no thread: " + t);
+            }
         }
 
         @JavascriptInterface
