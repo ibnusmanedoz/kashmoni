@@ -33,6 +33,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebChromeClient.FileChooserParams;
@@ -127,9 +128,83 @@ public class MainActivity extends Activity {
     private static final int GREEN = Color.parseColor("#22c55e");
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    // ---------------------------------------------------------------- crash / trace diagnostics
+    // Sent to the workspace helper (127.0.0.1 only, no token: it is plain diagnostic text) which
+    // appends it to <workspace>/_logs/crash/app-log.txt so the assistant can read what happened.
+    private static void diagSync(String text) {
+        try {
+            if (text == null) return;
+            String t = text;
+            if (t.length() > 8000) t = t.substring(0, 2000) + "\n...[cut]...\n" + t.substring(t.length() - 5000);
+            JSONObject o = new JSONObject();
+            o.put("text", t);
+            byte[] body = o.toString().getBytes(StandardCharsets.UTF_8);
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                    new java.net.URL("http://127.0.0.1:8765/crashlog").openConnection();
+            c.setConnectTimeout(1000);
+            c.setReadTimeout(1500);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setFixedLengthStreamingMode(body.length);
+            try (java.io.OutputStream os = c.getOutputStream()) { os.write(body); }
+            c.getResponseCode();
+            c.disconnect();
+        } catch (Throwable ignored) { }
+    }
+
+    private static final java.util.concurrent.ExecutorService DIAG =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "km-diag");
+                t.setDaemon(true);
+                return t;
+            });
+
+    static void diag(String text) {
+        try { DIAG.execute(() -> diagSync(text)); } catch (Throwable ignored) { }
+    }
+
+    private static void installCrashHandler() {
+        if (crashHandlerSet) return;
+        crashHandlerSet = true;
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                StringBuilder sb = new StringBuilder("CRASH " + t.getName() + " " + e);
+                for (StackTraceElement el : t.getStackTrace()) sb.append("\n  at ").append(el);
+                java.io.StringWriter sw = new java.io.StringWriter();
+                e.printStackTrace(new java.io.PrintWriter(sw));
+                sb.append("\n---\n").append(sw);
+                diagSync(sb.toString());
+            } catch (Throwable ignored) { }
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+    }
+
+    // A WebView renderer process died (out of memory on a huge page / huge base64 images):
+    // Android kills the WHOLE app unless the view is dropped and the client returns true.
+    private boolean rendererGone(WebView view, RenderProcessGoneDetail detail) {
+        try {
+            diagSync("RENDERER GONE didCrash=" + (detail != null && detail.didCrash()));
+        } catch (Throwable ignored) { }
+        try {
+            ViewGroup p = (ViewGroup) view.getParent();
+            if (p != null) p.removeView(view);
+            view.destroy();
+        } catch (Throwable ignored) { }
+        if (view == chatView) chatView = null;
+        if (view == browserView) browserView = null;
+        try {
+            ui.postDelayed(() -> { try { recreate(); } catch (Throwable ignored) { } }, 60);
+        } catch (Throwable ignored) { }
+        return true;
+    }
+    private static boolean crashHandlerSet = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashHandler();
         appCtx = getApplicationContext();
         if (viewCtx == null) viewCtx = new MutableContextWrapper(appCtx);
         viewCtx.setBaseContext(this);   // the surviving WebViews always see a live activity
@@ -220,6 +295,20 @@ public class MainActivity extends Activity {
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 return handleFileChooser(callback, params);
             }
+
+            // The chat page's own console (KMTRACE lines from the app JS, plus any JS error) goes to
+            // _logs/crash/app-log.txt so a crash in the chat page can be diagnosed on the phone.
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                try {
+                    String msg = m.message();
+                    boolean trace = msg != null && msg.startsWith("KMTRACE");
+                    if (trace || m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        diag("CONSOLE " + m.messageLevel() + " " + msg + " @" + m.sourceId() + ":" + m.lineNumber());
+                    }
+                } catch (Throwable ignored) { }
+                return false;
+            }
         });
         chatView.setWebViewClient(new WebViewClient() {
             @Override
@@ -228,6 +317,11 @@ public class MainActivity extends Activity {
                 browserView.loadUrl(request.getUrl().toString());
                 showChat(false);
                 return true;
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                return rendererGone(view, detail);
             }
         });
         root.addView(chatView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -581,6 +675,11 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
                 markNet(req.getUrl().toString(), "failed", String.valueOf(err.getDescription()));
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                return rendererGone(view, detail);
             }
         });
     }

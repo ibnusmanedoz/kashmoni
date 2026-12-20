@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
@@ -1221,6 +1221,28 @@ def act_clip(d):
     return {"ok": True, "path": str(path), "chars": len(body)}
 
 
+def act_crashlog(d):
+    """Crash / trace log sent by the phone app itself (Java crash handler, WebView renderer
+    death, JS console lines). Localhost only and no token: it is only ever diagnostic text,
+    and it has to work even when the app has no chance to ask for one."""
+    text = d.get("text") or ""
+    if not isinstance(text, str) or not text.strip():
+        return {"ok": False, "error": "Nothing to log."}
+    logdir = WORKSPACE / "_logs" / "crash"
+    logdir.mkdir(parents=True, exist_ok=True)
+    path = logdir / "app-log.txt"
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"--- {stamp} ---\n{redact_text(text).rstrip()}\n")
+    try:
+        if path.stat().st_size > 400_000:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines(True)
+            path.write_text("".join(lines[-1500:]), encoding="utf-8")
+    except Exception:
+        pass
+    return {"ok": True, "path": str(path)}
+
+
 def act_logs(d):
     name = d.get("name", "server")
     with PROCS_LOCK:
@@ -1670,9 +1692,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        action = u.path.strip("/")
+        # The phone app's own crash / trace log: localhost only, diagnostic text, needs no token
+        # (it must work while the app is dying, before any settings are read).
+        if action == "crashlog":
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), 400000)
+                data = json.loads(self.rfile.read(length) or b"{}") if length else {}
+                return self._send(200, act_crashlog(data))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": f"{type(e).__name__}: {e}"})
         if not self._authed():
             return self._send(401, {"ok": False, "error": "Wrong or missing token"})
-        action = u.path.strip("/")
         fn = ACTIONS.get(action)
         if not fn:
             return self._send(404, {"ok": False, "error": f"unknown action '{action}'"})

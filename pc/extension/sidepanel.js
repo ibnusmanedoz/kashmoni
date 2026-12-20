@@ -640,7 +640,7 @@ async function attachScreenshot() {
   try {
     setStatus("Taking a screenshot…");
     const url = await captureScreenshot();
-    pendingFiles.push({ name: "screenshot.jpg", size: Math.round(url.length * 0.75), kind: "image", dataUrl: url });
+    pendingFiles.push({ name: "screenshot.jpg", size: Math.round(url.length * 0.75), kind: "image", dataUrl: url, thumb: url });
     renderAttachments(); setStatus("Screenshot attached"); $("input").focus();
   } catch (e) { setStatus("Screenshot failed: " + (e.message || e)); }
 }
@@ -817,8 +817,10 @@ async function send(text) {
   const files = pendingFiles;
   pendingFiles = []; renderAttachments();
   if (files.length) {
+    kmtrace("send files", files.length, files.map((f) => f.kind + ":" + (f.dataUrl || f.text || "").length).join(","));
     await checkHelper();
     c.messages.push(await buildUserMessage(text, files));
+    kmtrace("send built");
   } else {
     c.messages.push({ role: "user", content: text });
   }
@@ -826,6 +828,7 @@ async function send(text) {
   c.updated = Date.now();
   $("input").value = ""; autosize();
   render(); saveChats();
+  kmtrace("send rendered+saved");
   follow = true; typer.msg = null; typer.shown = 0;
   $("messages").scrollTop = $("messages").scrollHeight; // jump to your new message
 
@@ -1734,6 +1737,9 @@ async function testHelper() {
 const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|cfg|conf|env|log|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|rb|php|java|kt|kts|go|rs|c|h|cpp|hpp|cs|swift|dart|lua|sh|bash|zsh|sql|r|pl|gradle|properties|gitignore|dockerfile)$/i;
 const MAX_TEXT = 150000;
 
+// Attach diagnostics: on the phone these lines land in the helper's crash log
+// (~/KashMoniProjects/_logs/crash/app-log.txt) so a crash while reading images can be traced.
+function kmtrace(...a) { try { console.info("KMTRACE " + a.join(" ")); } catch (e) { } }
 function fileKind(f) {
   if (/^image\/(png|jpe?g|webp|gif|bmp)$/i.test(f.type)) return "image";
   if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) return "pdf";
@@ -1748,41 +1754,83 @@ function readAs(f, how) {
     how === "text" ? r.readAsText(f) : r.readAsDataURL(f);
   });
 }
+// Returns { dataUrl, thumb, w, h }. Never keeps a full-size decoded bitmap and never puts a
+// multi-MB data-URL string in memory for a big photo: phone photos are 12-50 MP (~48-200 MB
+// decoded in the WebView renderer), and three of them at once killed the phone app.
 async function shrinkImage(f) {
-  const url = await readAs(f, "data");
-  if (/gif/i.test(f.type)) return url;
-  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-  const max = 1600;
-  const scale = Math.min(1, max / Math.max(img.width, img.height));
-  if (scale === 1 && f.size < 1.5e6) return url;
-  const cv = document.createElement("canvas");
-  cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale);
-  const g = cv.getContext("2d");
-  g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height);
-  g.drawImage(img, 0, 0, cv.width, cv.height);
-  return cv.toDataURL("image/jpeg", 0.85);
+  kmtrace("shrink start", f.name, f.size, f.type);
+  const MAX = 1600, THUMB = 220;
+  if (/gif/i.test(f.type)) {
+    const url = await readAs(f, "data");
+    kmtrace("shrink gif", f.name, url.length);
+    return { dataUrl: url, thumb: url, w: 0, h: 0 };
+  }
+  let bmp = null, img = null, objUrl = null;
+  try {
+    const fit = (src, srcW, srcH, maxSide, quality) => {
+      const s = Math.min(1, maxSide / Math.max(srcW, srcH));
+      const w = Math.max(1, Math.round(srcW * s)), h = Math.max(1, Math.round(srcH * s));
+      const cv = document.createElement("canvas");
+      cv.width = w; cv.height = h;
+      const g = cv.getContext("2d");
+      g.fillStyle = "#fff"; g.fillRect(0, 0, w, h);
+      g.drawImage(src, 0, 0, w, h);
+      const u = cv.toDataURL("image/jpeg", quality);
+      cv.width = cv.height = 0;   // release the canvas backing store
+      return { url: u, w, h };
+    };
+    const small = f.size < 1.5e6;   // screenshots and small pictures: send the exact original bytes
+    if (typeof createImageBitmap === "function") {
+      // ask Chromium to decode at the reduced size, so a big photo never exists as a full bitmap
+      bmp = await createImageBitmap(f, small ? { resizeWidth: THUMB, resizeQuality: "medium" } : { resizeWidth: MAX, resizeQuality: "high" });
+    } else {
+      objUrl = URL.createObjectURL(f);
+      img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("Could not read image")); i.src = objUrl; });
+    }
+    const src = bmp || img;
+    const srcW = bmp ? bmp.width : (img.naturalWidth || img.width);
+    const srcH = bmp ? bmp.height : (img.naturalHeight || img.height);
+    if (!srcW || !srcH) throw new Error("Empty image");
+    kmtrace("shrink decoded", f.name, srcW + "x" + srcH, small ? "small" : "big");
+    const thumb = fit(src, srcW, srcH, THUMB, 0.7);
+    let dataUrl, w = srcW, h = srcH;
+    if (small) {
+      dataUrl = await readAs(f, "data");
+    } else {
+      const big = fit(src, srcW, srcH, MAX, 0.85);
+      dataUrl = big.url; w = big.w; h = big.h;
+    }
+    kmtrace("shrink done", f.name, w + "x" + h, dataUrl.length, thumb.url.length);
+    return { dataUrl, thumb: thumb.url, w, h };
+  } finally {
+    try { if (bmp && bmp.close) bmp.close(); } catch (e) { /* already gone */ }
+    try { if (img) img.src = ""; } catch (e) { /* already gone */ }
+    try { if (objUrl) URL.revokeObjectURL(objUrl); } catch (e) { /* already gone */ }
+  }
 }
 function sizeText(n) { return n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB"; }
 
 async function addFiles(list) {
+  kmtrace("addFiles", list.length, [...list].map((f) => `${f.name}|${f.size}|${f.type}`).join(" ; "));
   for (const f of [...list]) {
     if (f.size > 50e6) { setStatus(`${f.name} is over 50 MB - skipped`); continue; }
     const item = { name: f.name || "pasted-image.png", size: f.size, kind: fileKind(f), loading: true };
     pendingFiles.push(item);
     renderAttachments();
     try {
-      if (item.kind === "image") item.dataUrl = await shrinkImage(f);
+      if (item.kind === "image") { const r = await shrinkImage(f); item.dataUrl = r.dataUrl; item.thumb = r.thumb; item.w = r.w; item.h = r.h; }
       else if (item.kind === "text") { item.text = await readAs(f, "text"); if (item.text.length > MAX_TEXT) item.text = item.text.slice(0, MAX_TEXT) + "\n...[file cut at 150,000 characters]"; }
       else item.dataUrl = await readAs(f, "data");
     } catch (e) { item.error = e.message; }
     item.loading = false;
+    kmtrace("addFiles item", item.name, item.kind, item.error || "ok", (item.dataUrl || item.text || "").length);
     renderAttachments();
   }
 }
 function renderAttachments() {
   const row = $("attach-row");
   row.classList.toggle("hidden", !pendingFiles.length);
-  row.innerHTML = pendingFiles.map((f, i) => `<div class="att ${f.loading ? "loading" : ""}">${f.kind === "image" && f.dataUrl ? `<img src="${f.dataUrl}" alt="">` : `<span class="att-ico">${ICON.file}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><button data-unattach="${i}" title="Remove">✕</button></div>`).join("");
+  row.innerHTML = pendingFiles.map((f, i) => `<div class="att ${f.loading ? "loading" : ""}">${f.kind === "image" && (f.thumb || f.dataUrl) ? `<img src="${f.thumb || f.dataUrl}" alt="">` : `<span class="att-ico">${ICON.file}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><button data-unattach="${i}" title="Remove">✕</button></div>`).join("");
 }
 async function buildUserMessage(text, files) {
   const parts = [{ type: "text", text: text || "(Please look at the attached file" + (files.length > 1 ? "s" : "") + ".)" }];

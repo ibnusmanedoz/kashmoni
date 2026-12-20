@@ -2871,7 +2871,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     try {
       setStatus("Taking a screenshot…");
       const url = await captureScreenshot();
-      pendingFiles.push({ name: "screenshot.jpg", size: Math.round(url.length * 0.75), kind: "image", dataUrl: url });
+      pendingFiles.push({ name: "screenshot.jpg", size: Math.round(url.length * 0.75), kind: "image", dataUrl: url, thumb: url });
       renderAttachments();
       setStatus("Screenshot attached");
       $("input").focus();
@@ -3092,8 +3092,10 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     pendingFiles = [];
     renderAttachments();
     if (files.length) {
+      kmtrace("send files", files.length, files.map((f) => f.kind + ":" + (f.dataUrl || f.text || "").length).join(","));
       await checkHelper();
       c.messages.push(await buildUserMessage(text, files));
+      kmtrace("send built");
     } else {
       c.messages.push({ role: "user", content: text });
     }
@@ -3103,6 +3105,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     autosize();
     render();
     saveChats();
+    kmtrace("send rendered+saved");
     follow = true;
     typer.msg = null;
     typer.shown = 0;
@@ -4252,6 +4255,12 @@ ${tools}`;
   }
   var TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|cfg|conf|env|log|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|rb|php|java|kt|kts|go|rs|c|h|cpp|hpp|cs|swift|dart|lua|sh|bash|zsh|sql|r|pl|gradle|properties|gitignore|dockerfile)$/i;
   var MAX_TEXT = 15e4;
+  function kmtrace(...a) {
+    try {
+      console.info("KMTRACE " + a.join(" "));
+    } catch (e) {
+    }
+  }
   function fileKind(f) {
     if (/^image\/(png|jpe?g|webp|gif|bmp)$/i.test(f.type)) return "image";
     if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) return "pdf";
@@ -4267,30 +4276,78 @@ ${tools}`;
     });
   }
   async function shrinkImage(f) {
-    const url = await readAs(f, "data");
-    if (/gif/i.test(f.type)) return url;
-    const img = await new Promise((res, rej) => {
-      const i = new Image();
-      i.onload = () => res(i);
-      i.onerror = rej;
-      i.src = url;
-    });
-    const max = 1600;
-    const scale = Math.min(1, max / Math.max(img.width, img.height));
-    if (scale === 1 && f.size < 15e5) return url;
-    const cv = document.createElement("canvas");
-    cv.width = Math.round(img.width * scale);
-    cv.height = Math.round(img.height * scale);
-    const g = cv.getContext("2d");
-    g.fillStyle = "#fff";
-    g.fillRect(0, 0, cv.width, cv.height);
-    g.drawImage(img, 0, 0, cv.width, cv.height);
-    return cv.toDataURL("image/jpeg", 0.85);
+    kmtrace("shrink start", f.name, f.size, f.type);
+    const MAX = 1600, THUMB = 220;
+    if (/gif/i.test(f.type)) {
+      const url = await readAs(f, "data");
+      kmtrace("shrink gif", f.name, url.length);
+      return { dataUrl: url, thumb: url, w: 0, h: 0 };
+    }
+    let bmp = null, img = null, objUrl = null;
+    try {
+      const fit = (src2, srcW2, srcH2, maxSide, quality) => {
+        const s = Math.min(1, maxSide / Math.max(srcW2, srcH2));
+        const w2 = Math.max(1, Math.round(srcW2 * s)), h2 = Math.max(1, Math.round(srcH2 * s));
+        const cv = document.createElement("canvas");
+        cv.width = w2;
+        cv.height = h2;
+        const g = cv.getContext("2d");
+        g.fillStyle = "#fff";
+        g.fillRect(0, 0, w2, h2);
+        g.drawImage(src2, 0, 0, w2, h2);
+        const u = cv.toDataURL("image/jpeg", quality);
+        cv.width = cv.height = 0;
+        return { url: u, w: w2, h: h2 };
+      };
+      const small = f.size < 15e5;
+      if (typeof createImageBitmap === "function") {
+        bmp = await createImageBitmap(f, small ? { resizeWidth: THUMB, resizeQuality: "medium" } : { resizeWidth: MAX, resizeQuality: "high" });
+      } else {
+        objUrl = URL.createObjectURL(f);
+        img = await new Promise((res, rej) => {
+          const i = new Image();
+          i.onload = () => res(i);
+          i.onerror = () => rej(new Error("Could not read image"));
+          i.src = objUrl;
+        });
+      }
+      const src = bmp || img;
+      const srcW = bmp ? bmp.width : img.naturalWidth || img.width;
+      const srcH = bmp ? bmp.height : img.naturalHeight || img.height;
+      if (!srcW || !srcH) throw new Error("Empty image");
+      kmtrace("shrink decoded", f.name, srcW + "x" + srcH, small ? "small" : "big");
+      const thumb = fit(src, srcW, srcH, THUMB, 0.7);
+      let dataUrl, w = srcW, h = srcH;
+      if (small) {
+        dataUrl = await readAs(f, "data");
+      } else {
+        const big = fit(src, srcW, srcH, MAX, 0.85);
+        dataUrl = big.url;
+        w = big.w;
+        h = big.h;
+      }
+      kmtrace("shrink done", f.name, w + "x" + h, dataUrl.length, thumb.url.length);
+      return { dataUrl, thumb: thumb.url, w, h };
+    } finally {
+      try {
+        if (bmp && bmp.close) bmp.close();
+      } catch (e) {
+      }
+      try {
+        if (img) img.src = "";
+      } catch (e) {
+      }
+      try {
+        if (objUrl) URL.revokeObjectURL(objUrl);
+      } catch (e) {
+      }
+    }
   }
   function sizeText(n) {
     return n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
   }
   async function addFiles(list) {
+    kmtrace("addFiles", list.length, [...list].map((f) => `${f.name}|${f.size}|${f.type}`).join(" ; "));
     for (const f of [...list]) {
       if (f.size > 5e7) {
         setStatus(`${f.name} is over 50 MB - skipped`);
@@ -4300,8 +4357,13 @@ ${tools}`;
       pendingFiles.push(item);
       renderAttachments();
       try {
-        if (item.kind === "image") item.dataUrl = await shrinkImage(f);
-        else if (item.kind === "text") {
+        if (item.kind === "image") {
+          const r = await shrinkImage(f);
+          item.dataUrl = r.dataUrl;
+          item.thumb = r.thumb;
+          item.w = r.w;
+          item.h = r.h;
+        } else if (item.kind === "text") {
           item.text = await readAs(f, "text");
           if (item.text.length > MAX_TEXT) item.text = item.text.slice(0, MAX_TEXT) + "\n...[file cut at 150,000 characters]";
         } else item.dataUrl = await readAs(f, "data");
@@ -4309,13 +4371,14 @@ ${tools}`;
         item.error = e.message;
       }
       item.loading = false;
+      kmtrace("addFiles item", item.name, item.kind, item.error || "ok", (item.dataUrl || item.text || "").length);
       renderAttachments();
     }
   }
   function renderAttachments() {
     const row = $("attach-row");
     row.classList.toggle("hidden", !pendingFiles.length);
-    row.innerHTML = pendingFiles.map((f, i) => `<div class="att ${f.loading ? "loading" : ""}">${f.kind === "image" && f.dataUrl ? `<img src="${f.dataUrl}" alt="">` : `<span class="att-ico">${ICON.file}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><button data-unattach="${i}" title="Remove">✕</button></div>`).join("");
+    row.innerHTML = pendingFiles.map((f, i) => `<div class="att ${f.loading ? "loading" : ""}">${f.kind === "image" && (f.thumb || f.dataUrl) ? `<img src="${f.thumb || f.dataUrl}" alt="">` : `<span class="att-ico">${ICON.file}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><button data-unattach="${i}" title="Remove">✕</button></div>`).join("");
   }
   async function buildUserMessage(text, files) {
     const parts = [{ type: "text", text: text || "(Please look at the attached file" + (files.length > 1 ? "s" : "") + ".)" }];
