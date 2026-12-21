@@ -19,8 +19,15 @@ textarea#input { font-size: 16px; padding: 13px 16px 4px; }
 .chip { height: 32px; font-size: 13px; }
 .field { font-size: 16px; }
 .code pre code { font-size: 12px; }
-.suggest { grid-template-columns: 1fr 1fr; }
-.suggest button { padding: 12px; }
+.suggest { max-width: 340px; gap: 9px; }
+.suggest button { padding: 11px 16px; font-size: 13.5px; }
+/* home screen: a little more air on a phone */
+.welcome { padding-top: 30px; }
+.w-greet { font-size: 31px; }
+.w-tab { padding: 8px 20px; font-size: 13px; }
+.w-blurb { font-size: 14px; }
+.work > summary { padding: 10px 8px; }
+.live-steps { font-size: 14px; }
 /* touch screens have no hover: keep message actions visible but quiet */
 .mact-row { opacity: .7; }
 .h-item button { opacity: .7; }

@@ -2237,6 +2237,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     readerVoice: "en-US-AvaMultilingualNeural",
     updateRepo: "ibnusmanedoz/kashmoni",
     theme: "auto",
+    homeTab: "chat",
+    // home screen tab (Chat / Code)
     projects: [],
     activeProject: "",
     usage: { days: {} }
@@ -2534,27 +2536,22 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   }
   function renderLive(group) {
     const steps = group.steps;
-    const SHOW = 6;
-    const hidden = Math.max(0, steps.length - SHOW);
-    const rows = steps.slice(-SHOW).map((x) => {
-      const st = !x.result ? "now" : /^Error:/.test(x.result.content) ? "err" : "ok";
-      const mark = st === "now" ? '<span class="spin"></span>' : `<span class="lm">${st === "ok" ? "✓" : "✗"}</span>`;
-      return `<div class="lrow ${st}">${mark}<span class="lt">${escapeHtml(stepLabel(x.name, x.args))}${st === "now" ? "…" : ""}</span></div>`;
-    });
-    if (!steps.some((x) => !x.result)) rows.push(`<div class="lrow now" id="w-live-now"><span class="spin"></span><span class="lt">${escapeHtml(liveStatus)}</span></div>`);
-    const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}</div>`).join("");
-    return `<div class="live-steps" data-id="${group.id}">${notes}${hidden ? `<div class="lmore">${hidden} earlier step${hidden > 1 ? "s" : ""}</div>` : ""}${rows.join("")}</div>`;
-  }
-  function renderWork(group, live2) {
-    const steps = group.steps;
-    if (live2) return renderLive(group);
-    if (!steps.length && !group.notes.length) return "";
+    const cur = steps.find((x) => !x.result);
+    const prev = cur ? steps[steps.indexOf(cur) - 1] : steps[steps.length - 1];
+    const label = cur ? stepLabel(cur.name, cur.args) + "…" : liveStatus;
+    const prevErr = prev && /^Error:/.test(prev.result.content);
     const done = steps.filter((x) => x.result).length;
+    const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}</div>`).join("");
+    return `<div class="live-steps" data-id="${group.id}">${notes}
+    <div class="lnow-row"><span class="lstar" aria-hidden="true">✻</span><span class="lt" id="w-live-now">${escapeHtml(label)}</span>${done ? `<span class="lcount">${done} done</span>` : ""}</div>
+    ${prev ? `<div class="lprev${prevErr ? " err" : ""}"><span class="lm">${prevErr ? "✗" : "✓"}</span><span class="lt">${escapeHtml(stepLabel(prev.name, prev.args))}</span></div>` : ""}
+  </div>`;
+  }
+  function renderWork(group) {
+    const steps = group.steps;
+    if (!steps.length && !group.notes.length) return "";
     const errors = steps.filter((x) => x.result && /^Error:/.test(x.result.content)).length;
-    const now = steps.find((x) => !x.result);
-    let label;
-    if (live2) label = now ? stepLabel(now.name, now.args) + "…" : "Thinking…";
-    else label = `Worked · ${steps.length} step${steps.length === 1 ? "" : "s"}${errors ? ` · ${errors} hit an error` : ""}`;
+    const label = `Worked · ${steps.length} step${steps.length === 1 ? "" : "s"}${errors ? ` · ${errors} hit an error` : ""}`;
     const rows = steps.map((x) => {
       const st = !x.result ? "pending" : /^Error:/.test(x.result.content) ? "err" : "ok";
       const body = x.name === "write_file" ? `path: ${x.args.path}
@@ -2564,8 +2561,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     }).join("");
     const notes = group.notes.map((n) => `<div class="wnote">${renderMarkdown(n.text)}${msgActions(n.i, "ai")}</div>`).join("");
     const imgs = group.images.map((u) => `<img src="${u}" alt="screenshot">`).join("");
-    return `<details class="work ${live2 ? "live" : ""}" data-id="${group.id}" ${openSteps.has(group.id) ? "open" : ""}>
-    <summary>${live2 ? '<span class="spin"></span>' : '<span class="tick">✓</span>'}<span class="wl">${escapeHtml(label)}</span><span class="wc">${live2 ? `${done}/${steps.length || 1}` : "details"}</span></summary>
+    return `<details class="work" data-id="${group.id}" ${openSteps.has(group.id) ? "open" : ""}>
+    <summary><span class="tick${errors ? " err" : ""}">${errors ? "✗" : "✓"}</span><span class="wl">${escapeHtml(label)}</span><span class="wc" aria-hidden="true">›</span></summary>
     <div class="wbody">${notes}${rows}${imgs ? `<div class="wimgs">${imgs}</div>` : ""}</div></details>`;
   }
   var DOC_ICON = { pdf: "📕", docx: "📘", xlsx: "📗", pptx: "📙", csv: "📊", md: "📝", image: "🖼", zip: "🗜", json: "🧾", text: "📄", html: "🌐", rtf: "📄", legacy: "📎", ods: "📗", odp: "📙", other: "📄" };
@@ -2845,20 +2842,52 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     b.innerHTML = stop ? ICON.stop : ICON.send;
     b.title = stop ? "Stop" : "Send";
   }
+  var HOME_TABS = {
+    chat: {
+      label: "Chat",
+      blurb: "Ask me anything. I can use the built-in browser, search the web and get things done.",
+      tips: [
+        ["Look at the page open in the built-in browser and summarise it.", "Summarise a page"],
+        ["Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.", "Debug this page"],
+        ["Search the web for today's top tech news and give me 5 bullet points with links.", "Search the web"],
+        ["Read my phone's notifications and tell me what needs my attention.", "Check my notifications"]
+      ]
+    },
+    code: {
+      label: "Code",
+      blurb: "Build, fix and test code in my workspace.",
+      tips: [
+        ["Build me a simple budget tracker web app (HTML/CSS/JS, saves to localStorage). Test it, then give me the zip and run instructions.", "Build a small app"],
+        ["Look at the files in my active project and explain how the code is put together.", "Explain my project"],
+        ["Find and fix the bug in my latest project, then test it again.", "Find and fix a bug"],
+        ["Write a Python script that renames and sorts the photos in a folder, with a dry-run option first.", "Write a script"]
+      ]
+    }
+  };
+  function greetWord() {
+    const h = (/* @__PURE__ */ new Date()).getHours();
+    return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  }
+  function homeTab() {
+    return HOME_TABS[settings.homeTab] ? settings.homeTab : "chat";
+  }
+  function welcomeHtml() {
+    const tab = homeTab(), t = HOME_TABS[tab], proj = activeProject();
+    return `<div class="welcome">
+    <div class="w-head"><img src="icon.png" alt=""><span class="w-eyebrow">Kash Moni AI</span></div>
+    <h1 class="w-greet">${greetWord()}, Kash</h1>
+    <div class="w-tabs" role="tablist">${Object.keys(HOME_TABS).map((k) => `<button class="w-tab${k === tab ? " on" : ""}" role="tab" aria-selected="${k === tab}" data-home-tab="${k}">${HOME_TABS[k].label}</button>`).join("")}</div>
+    <p class="w-blurb">${t.blurb}${tab === "code" && proj ? ` <span class="w-proj">Working in ${escapeHtml(proj.name)}</span>` : ""}</p>
+    ${settings.apiKey ? "" : '<div class="key-note">Add your OpenRouter key in Settings to start</div>'}
+    <div class="suggest">${t.tips.map(([prompt, label]) => `<button data-s="${escapeHtml(prompt)}" title="${escapeHtml(prompt)}">${escapeHtml(label)}</button>`).join("")}</div>
+  </div>`;
+  }
   function render() {
     syncSendBtn();
     const c = chats[current];
     const box = $("messages");
     if (!c || !c.messages.length) {
-      box.innerHTML = `<div class="welcome"><img src="icon.png" alt=""><h1>Kash Moni AI</h1>
-      <div>Your own AI agent. It controls the built-in browser, debugs sites and builds apps.</div>
-      ${settings.apiKey ? "" : '<div class="key-note">Add your OpenRouter key in Settings to start</div>'}
-      <div class="suggest">
-        <button data-s="Look at the page open in the built-in browser and summarise it."><b>Summarise a page</b><span>Key points from the 🌐 browser</span></button>
-        <button data-s="Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it."><b>Debug this page</b><span>Console errors &amp; failed requests</span></button>
-        <button data-s="Build me a simple budget tracker web app (HTML/CSS/JS, saves to localStorage). Test it, then give me the zip and run instructions."><b>Build a small app</b><span>Tested, zipped, ready to run</span></button>
-        <button data-s="Search the web for today's top tech news and give me 5 bullet points with links."><b>Search the web</b><span>Today's top tech news</span></button>
-      </div></div>`;
+      box.innerHTML = welcomeHtml();
       lastCommit = null;
       updateChips();
       return;
@@ -2871,7 +2900,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     let group = null;
     const newGroup = () => ({ id: "", steps: [], notes: [], images: [], artifacts: [] });
     const flush = (live3) => {
-      if (group) html += renderWork(group, live3) + group.artifacts.map(artifactCard).join("");
+      if (group) html += (live3 ? renderLive(group) : renderWork(group)) + group.artifacts.map(artifactCard).join("");
       group = null;
     };
     const msgs = c.messages;
@@ -3151,7 +3180,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     $("status-line").textContent = t;
     if (running && /…$/.test(t) && !/^Running /.test(t)) {
       liveStatus = /^Working… \(step/.test(t) ? "Thinking…" : t;
-      const row = document.querySelector("#w-live-now .lt");
+      const row = document.querySelector("#w-live-now");
       if (row) row.textContent = liveStatus;
     }
   }
@@ -5308,6 +5337,13 @@ Fix the code and call create_3d_model again.`;
       const rd = e.target.closest("[data-read]"), cp = e.target.closest("[data-copy]");
       if (rd || cp) {
         msgAction(rd || cp);
+        return;
+      }
+      const ht = e.target.closest("[data-home-tab]");
+      if (ht) {
+        settings.homeTab = ht.dataset.homeTab;
+        saveStore();
+        render();
         return;
       }
       const s = e.target.closest("[data-s]");
