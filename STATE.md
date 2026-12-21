@@ -12,6 +12,16 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-21 (3): **Helper 1.7.0 — edit layer on the preview page.** ✏️ Edit the text (md/txt/code/json/html/csv),
+  Find & replace inside docx/xlsx/pptx/odt/ods/odp/rtf/text, Save a PDF copy (LibreOffice), Make a
+  duplicate, Rename, Delete — all from the preview HTML via POST `/preview-edit` → `preview_edit`
+  (guard = per-preview HMAC token in the page, no auth header). Backups to `~/.kashmoni/trash/`.
+  Fixed while testing: `DOCX_P`/`PPT_P` regexes no longer swallow self-closing `<w:p/>`; `_set_xml_node`
+  rewrites empty `<w:t/>` correctly. Also darkened the `.cmodal` backdrop (rgba .72 → .94) so sheet
+  titles don't fight the page behind them. Verified live in the app browser: docx replace refreshed the
+  page image, md text save refreshed the markdown. Bench: `~/KashMoniProjects/doc-preview-test/test_edit.py`
+  (ALL OK). Deployed to `~/[secret hidden]` and synced into pc/helper + termux/ (no APK rebuild needed —
+  helper-only update).
 - 2026-12-21 (2): **Helper 1.6.2 — table text now comes out row by row.** `_docx_html` rewritten:
   walks `word/document.xml` as blocks (`<w:tbl>` | `<w:p>`), renders Word tables as real HTML
   `<table>` (no-LibreOffice fallback path) and returns their text as `a | b | c` rows (merged cells

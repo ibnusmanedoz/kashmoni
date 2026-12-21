@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.6.2"
+VERSION = "1.7.0"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
@@ -200,6 +200,162 @@ PREVIEW_DIR = CONFIG_DIR / "previews"
 PREVIEW_MAX_PAGES = 40          # PDF pages rendered as images
 PREVIEW_DPI = 150
 PREVIEW_KEEP = 40               # previews kept on disk
+PREVIEW_EDIT_JS = r"""
+function kmPost(op, extra){
+  var body = Object.assign({slug: KMEDIT.slug, token: KMEDIT.token, op: op}, extra || {});
+  return fetch('/preview-edit', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})
+    .then(function(r){ return r.json().catch(function(){ return {ok:false, error:'Unexpected reply from the helper (' + r.status + ')'}; }); })
+    .catch(function(e){ return {ok:false, error:'Could not reach the helper: ' + e}; });
+}
+
+function kmClose(){ var m=document.getElementById('kmsheet'); if(m) m.remove(); }
+
+function kmSheet(title, bodyHtml, buttons){
+  kmClose();
+  var m=document.createElement('div'); m.className='cmodal'; m.id='kmsheet';
+  m.addEventListener('click', function(e){ if(e.target===m) kmClose(); });
+  m.innerHTML='<div class="bar"><b></b><button id="kmx">\u2715 Close</button></div><div class="kmbody"></div><div class="bar kmbar"></div>';
+  m.querySelector('b').textContent = title;
+  m.querySelector('.kmbody').innerHTML = bodyHtml || '';
+  m.querySelector('#kmx').addEventListener('click', kmClose);
+  var bar = m.querySelector('.kmbar');
+  (buttons || []).forEach(function(b){
+    var el = document.createElement('button'); el.textContent = b.label;
+    if(b.id) el.id = b.id;
+    el.addEventListener('click', function(){ b.click(el, m); });
+    bar.appendChild(el);
+  });
+  document.body.appendChild(m);
+  return m;
+}
+
+function kmGoSlug(slug){
+  var u = location.pathname.replace('/' + KMEDIT.slug + '/', '/' + slug + '/');
+  location.href = u + location.hash;
+}
+
+function kmBusy(btn, text){ btn.disabled = true; btn.textContent = text; }
+function kmIdle(btn, text){ btn.disabled = false; btn.textContent = text; }
+
+function kmMenu(){
+  var m = kmSheet('What do you want to do?', '<div class="kmlist"></div>', []);
+  var list = m.querySelector('.kmlist');
+  function add(label, fn){
+    var b = document.createElement('button'); b.textContent = label;
+    b.addEventListener('click', function(){ kmClose(); fn(); });
+    list.appendChild(b);
+  }
+  if(KMEDIT.text) add('\u270f\ufe0f Edit the text', kmEditText);
+  if(KMEDIT.replace) add('\ud83d\udd0e Find & replace inside the file', kmReplaceUI);
+  if(KMEDIT.pdf) add('\ud83d\udcc4 Save a PDF copy next to it', kmToPdf);
+  add('\u29c9 Make a duplicate', kmDuplicate);
+  add('\ud83c\udff7\ufe0f Rename', kmRename);
+  add('\ud83d\uddd1\ufe0f Delete', kmDelete);
+}
+
+function kmQuickEdit(){
+  if(KMEDIT.text) return kmEditText();
+  if(KMEDIT.replace) return kmReplaceUI();
+  return kmMenu();
+}
+
+function kmEditText(){
+  var m = kmSheet('Edit ' + KMEDIT.name,
+    '<textarea id="kmed-ta" spellcheck="false"></textarea>'
+    + '<div class="hint">Saving writes straight into the original file. A backup copy goes to the trash first (kept 7 days).</div>',
+    [{label:'\ud83d\udcbe Save', id:'kmed-save', click: function(btn, m){
+        var ta = m.querySelector('#kmed-ta');
+        kmBusy(btn, 'Saving...');
+        kmPost('save_text', {content: ta.value}).then(function(res){
+          if(!res.ok){ kmIdle(btn, '\ud83d\udcbe Save'); toast(res.error || 'Could not save'); return; }
+          toast(res.message || 'Saved');
+          setTimeout(function(){ location.reload(); }, 450);
+        });
+      }},
+     {label:'Cancel', click: kmClose}]);
+  var ta = m.querySelector('#kmed-ta');
+  ta.value = KMEDIT.src || '';
+}
+
+function kmReplaceUI(){
+  var m = kmSheet('Find & replace in ' + KMEDIT.name,
+    '<input id="kmr-find" class="kmin" placeholder="Find this text" autocomplete="off" autocapitalize="off">'
+    + '<input id="kmr-repl" class="kmin" placeholder="Replace with (leave empty to remove it)" autocomplete="off" autocapitalize="off">'
+    + '<div class="hint">Every occurrence in the document text is replaced, keeping the file\u2019s styles and layout. A backup copy goes to the trash first.</div>',
+    [{label:'\ud83d\udd01 Replace all', click: function(btn, m){
+        var f = m.querySelector('#kmr-find').value, r = m.querySelector('#kmr-repl').value;
+        if(!f){ toast('Type the text to find first'); return; }
+        kmBusy(btn, 'Replacing...');
+        kmPost('replace', {find: f, repl: r}).then(function(res){
+          if(!res.ok){ kmIdle(btn, '\ud83d\udd01 Replace all'); toast(res.error || 'Could not replace'); return; }
+          toast(res.message || 'Done');
+          setTimeout(function(){ location.reload(); }, 600);
+        });
+      }},
+     {label:'Cancel', click: kmClose}]);
+  setTimeout(function(){ var el = m.querySelector('#kmr-find'); if(el) el.focus(); }, 60);
+}
+
+function kmToPdf(){
+  var m = kmSheet('Save a PDF copy', '<div class="hint">LibreOffice turns ' + KMEDIT.name
+    + ' into a PDF next to the original file. This can take a few seconds.</div>',
+    [{label:'\ud83d\udcc4 Make the PDF', click: function(btn){
+        kmBusy(btn, 'Converting...');
+        kmPost('to_pdf', {}).then(function(res){
+          if(!res.ok){ kmIdle(btn, '\ud83d\udcc4 Make the PDF'); toast(res.error || 'Could not convert'); return; }
+          kmSheet('PDF saved', '<div class="hint">' + (res.message || 'Done') + '</div>', [{label:'OK', click: kmClose}]);
+        });
+      }},
+     {label:'Cancel', click: kmClose}]);
+}
+
+function kmDuplicate(){
+  var m = kmSheet('Make a duplicate', '<div class="hint">Saves a copy next to ' + KMEDIT.name + '.</div>',
+    [{label:'\u29c9 Duplicate', click: function(btn){
+        kmBusy(btn, 'Copying...');
+        kmPost('duplicate', {}).then(function(res){
+          if(!res.ok){ kmIdle(btn, '\u29c9 Duplicate'); toast(res.error || 'Could not copy'); return; }
+          kmSheet('Duplicate made', '<div class="hint">' + (res.message || 'Done') + '</div>',
+            [{label:'Open the copy', click: function(){ if(res.slug) kmGoSlug(res.slug); else kmClose(); }},
+             {label:'OK', click: kmClose}]);
+        });
+      }},
+     {label:'Cancel', click: kmClose}]);
+}
+
+function kmRename(){
+  var m = kmSheet('Rename ' + KMEDIT.name,
+    '<input id="kmn-name" class="kmin" autocomplete="off" autocapitalize="off" spellcheck="false">'
+    + '<div class="hint">The file stays in the same folder. Keep the extension (it can be left out - it is kept).</div>',
+    [{label:'\ud83c\udff7\ufe0f Rename', click: function(btn, m){
+        var name = m.querySelector('#kmn-name').value.trim();
+        if(!name){ toast('Type a name first'); return; }
+        kmBusy(btn, 'Renaming...');
+        kmPost('rename', {name: name}).then(function(res){
+          if(!res.ok){ kmIdle(btn, '\ud83c\udff7\ufe0f Rename'); toast(res.error || 'Could not rename'); return; }
+          toast(res.message || 'Renamed');
+          if(res.slug) setTimeout(function(){ kmGoSlug(res.slug); }, 450);
+        });
+      }},
+     {label:'Cancel', click: kmClose}]);
+  m.querySelector('#kmn-name').value = KMEDIT.name;
+}
+
+function kmDelete(){
+  kmSheet('Delete ' + KMEDIT.name + '?',
+    '<div class="hint">The file is removed from the workspace. A backup copy stays in the trash for 7 days.</div>',
+    [{label:'\ud83d\uddd1\ufe0f Yes, delete it', click: function(btn){
+        kmBusy(btn, 'Deleting...');
+        kmPost('delete', {}).then(function(res){
+          if(!res.ok){ kmIdle(btn, '\ud83d\uddd1\ufe0f Yes, delete it'); toast(res.error || 'Could not delete'); return; }
+          kmSheet('Deleted', '<div class="hint">' + (res.message || 'Done') + '</div>', [{label:'Close', click: function(){ kmClose(); try{ if(window.KMViewer && window.KMViewer.closePreview) window.KMViewer.closePreview(); }catch(e){} }}]);
+        });
+      }},
+     {label:'Cancel', click: kmClose}]);
+}
+"""
+
+
 PREVIEW_MAX_TEXT = 20000        # characters of extracted text given back to the AI
 PREVIEW_COPY_MAX = 400000       # characters of text embedded in the page for the Copy button
 
@@ -250,11 +406,22 @@ summary{cursor:pointer}
 .wrap{overflow-x:auto}
 iframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:12px;background:#fff}
 .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1b2420;border:1px solid var(--green);color:var(--text);border-radius:10px;padding:8px 14px;font-size:13px;z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.5);max-width:90vw;text-align:center}
-.cmodal{position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:60;display:flex;flex-direction:column;gap:9px;padding:14px}
+.cmodal{position:fixed;inset:0;background:rgba(6,10,9,.94);z-index:60;display:flex;flex-direction:column;gap:9px;padding:14px}
 .cmodal .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .cmodal .bar b{flex:1;font-size:14px}
 .cmodal .hint{color:var(--muted);font-size:12.5px}
 .cmodal textarea{flex:1;width:100%;background:#0f1513;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;resize:none}
+/* Edit sheet (straight from the preview page) */
+.cmodal button{background:transparent;border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
+.cmodal button:hover:not(:disabled){border-color:var(--green);color:var(--green)}
+.cmodal button:disabled{opacity:.5}
+.cmodal .kmbody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:9px}
+.kmlist{display:flex;flex-direction:column;gap:9px}
+.kmlist button{width:100%;text-align:left;background:#1b2420;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:12px 14px;font:inherit;font-size:14px}
+.kmin{width:100%;background:#0f1513;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px;font:15px/1.4 inherit}
+.kmfab{position:fixed;right:10px;top:10px;z-index:30;display:none;gap:8px}
+html.kmv.kmv-paged .kmfab{display:flex}
+.kmfab button{background:rgba(17,24,21,.88);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 13px;font:inherit;font-size:14px;cursor:pointer;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 """
 
 PREVIEW_JS = """
@@ -1031,6 +1198,15 @@ def build_preview(p: Path, force=False) -> dict:
 
     payload = text.strip()
     npages = len(list(out.glob("p*.png")))
+    # what the page itself may do to this file (see preview_edit)
+    km_edit = {"slug": slug, "token": _edit_token(slug), "name": p.name, "kind": kind,
+               "text": kind in PREVIEW_TEXT_KINDS, "replace": p.suffix.lower() in PREVIEW_ZIP_EDIT + (".rtf",) or kind in PREVIEW_TEXT_KINDS,
+               "pdf": kind in LO_KINDS and kind != "pdf", "src": ""}
+    if km_edit["text"] and size <= PREVIEW_EDIT_MAX:
+        try:
+            km_edit["src"] = p.read_bytes().decode("utf-8")
+        except Exception:
+            km_edit["text"] = False
     if lo_fail:
         extra = _fail_box(lo_fail) + extra
         if payload:
@@ -1041,20 +1217,25 @@ def build_preview(p: Path, force=False) -> dict:
             + (f" · {total_pages or npages} pages" if npages else "")
             + '</div><div class="acts">'
             + ("" if not npages else '<button data-z="100%">Fit</button><button data-z="160%">Zoom</button><button data-z="240%">Zoom +</button>')
+            + '<button data-nocopy onclick="kmQuickEdit()" title="Edit this file">✏️ Edit</button>'
+            + '<button data-nocopy onclick="kmMenu()" title="Duplicate, rename, delete, save as PDF">⚙ More</button>'
             + '<button id="cpbtn" data-copy onclick="copyAll(this)" title="Copy all the text in this file">📋 Copy</button>'
             + '<a href="__download">⬇ Download</a>'
             + '<button onclick="window.print()">🖨 Print</button>'
             + "</div></header>")
+    fab = ('<div class="kmfab" data-nocopy><button onclick="kmQuickEdit()" title="Edit">✏️</button>'
+           '<button onclick="kmMenu()" title="More actions">⋯</button></div>')
     page = ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{_esc(p.name)} - preview</title><style>{PREVIEW_CSS}</style></head><body>"
-            + head + "<main>"
+            + head + fab + "<main>"
             + (f'<div class="note" data-nocopy>{note}</div>' if note else "")
             + body + extra
             + (f'<details data-nocopy><summary>📄 Extracted text ({len(payload)} characters)</summary><pre>{_esc(payload[:60000])}</pre></details>' if payload and kind not in ("text", "json") else "")
             + (f'<pre id="doctext" hidden>{_esc(payload[:PREVIEW_COPY_MAX])}</pre>' if payload else "")
             + "</main><script>var HAS_TXT=" + ("true" if full_txt else "false") + ";"
-            + PREVIEW_JS + "</script></body></html>")
+            + "var KMEDIT=" + json.dumps(km_edit).replace("</", "<\\/") + ";"
+            + PREVIEW_JS + PREVIEW_EDIT_JS + "</script></body></html>")
     index.write_text(page, encoding="utf-8")
 
     info = {"slug": slug, "kind": kind, "title": p.name, "size": size, "pages": total_pages,
@@ -1071,6 +1252,348 @@ def _tidy_previews():
             shutil.rmtree(d, ignore_errors=True)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- editing from the preview page
+PREVIEW_TEXT_KINDS = ("md", "text", "json", "csv", "html")      # previewed as selectable text
+PREVIEW_ZIP_EDIT = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".odt", ".ods", ".odp")
+PREVIEW_EDIT_MAX = 400000        # a text file bigger than this is not offered for editing in the page
+
+
+def _edit_token(slug: str) -> str:
+    """Per-preview write token: HMAC of the preview folder with the preview key.
+    The page embeds it, so only someone holding that preview page can change that one file."""
+    import hashlib
+    import hmac
+    return hmac.new(preview_key().encode(), ("edit:" + slug).encode(), hashlib.sha256).hexdigest()[:20]
+
+
+def _preview_file(slug: str):
+    """The original file behind a preview folder (must be inside the workspace)."""
+    base = (PREVIEW_DIR / slug).resolve()
+    if base.parent != PREVIEW_DIR.resolve() or not base.is_dir():
+        raise ValueError("that preview has expired - reopen the file")
+    meta = json.loads((base / "meta.json").read_text())
+    p = Path(meta["path"]).resolve()
+    if WORKSPACE.resolve() not in p.parents:
+        raise ValueError("that file is outside the workspace")
+    return p, base
+
+
+def _edit_backup(p: Path, what: str) -> str:
+    return _copy_to_trash(p, time.strftime("%Y%m%d-%H%M%S") + "-preview-" + what)
+
+
+def _preview_info(p: Path) -> dict:
+    info = build_preview(p, force=True)
+    return {"slug": info["slug"], "url": "/preview/" + preview_key() + "/" + info["slug"] + "/index.html"}
+
+
+def _xml_escape(t: str) -> str:
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _set_xml_node(full: str, new: str) -> str:
+    """Put `new` inside an XML text node, keeping the tag (and its attributes)."""
+    gt = full.index(">") + 1
+    head, tail = full[:gt], full[gt:]
+    name = re.match(r"<([\w:.-]+)", full).group(1)
+    keep = ' xml:space="preserve"' if name in ("w:t", "a:t") else ""
+    if head.endswith("/>"):
+        op = head[:-2].rstrip()
+        if keep and "xml:space" not in op:
+            op += keep
+        return op + ">" + new + "</" + name + ">"
+    if keep and "xml:space" not in head:
+        head = head[:-1].rstrip() + keep + ">"
+    clo = tail.rfind("</")
+    close = tail[clo:] if clo >= 0 else "</" + name + ">"
+    return head + new + close
+
+
+def _rep_xml_paras(src: str, block_re: str, node_re: str, find: str, repl: str):
+    """Replace inside each paragraph-like block: the block's text is joined, the match replaced,
+    and the result goes into its first text node (the rest are emptied). Keeps the paragraph style."""
+    changed = [0]
+
+    def fix(m):
+        blk = m.group(0)
+        nodes = list(re.finditer(node_re, blk, re.S))
+        if not nodes:
+            return blk
+        joined = "".join(_unesc(n.group(1) or "") for n in nodes)
+        if find not in joined:
+            return blk
+        new = _xml_escape(joined.replace(find, repl))
+        out, last = [], 0
+        for i, n in enumerate(nodes):
+            out.append(blk[last:n.start()])
+            out.append(_set_xml_node(n.group(0), new if i == 0 else ""))
+            last = n.end()
+        out.append(blk[last:])
+        changed[0] += 1
+        return "".join(out)
+
+    return re.sub(block_re, fix, src, flags=re.S), changed[0]
+
+
+def _rep_xml_nodes(src: str, node_re: str, find: str, repl: str):
+    n = [0]
+
+    def fix(m):
+        full = m.group(0)
+        txt = _unesc(m.group(1) or "")
+        if find not in txt:
+            return full
+        n[0] += 1
+        return _set_xml_node(full, _xml_escape(txt.replace(find, repl)))
+
+    return re.sub(node_re, fix, src, flags=re.S), n[0]
+
+
+def _rep_odf_xml(src: str, find: str, repl: str):
+    """OpenDocument content.xml: plain text of each text:p / text:h, tags inside dropped on a hit."""
+    n = [0]
+
+    def fix(m):
+        blk = m.group(0)
+        gt = blk.index(">") + 1
+        end = blk.rindex("</")
+        inner = blk[gt:end]
+        plain = re.sub(r"<text:s[^>]*/>", " ", inner)
+        plain = re.sub(r"<text:tab[^>]*/>", "\t", plain)
+        plain = re.sub(r"<text:line-break[^>]*/>", "\n", plain)
+        plain = _unesc(re.sub(r"<[^>]+>", "", plain))
+        if find not in plain:
+            return blk
+        n[0] += 1
+        return blk[:gt] + _xml_escape(plain.replace(find, repl)) + blk[end:]
+
+    return re.sub(r"<text:(?:p|h)\b[^>]*>.*?</text:(?:p|h)>", fix, src, flags=re.S), n[0]
+
+
+def _rep_rtf(src: str, find: str, repl: str):
+    def esc(t):
+        out = []
+        for c in t:
+            if c in "\\{}":
+                out.append("\\" + c)
+            elif ord(c) > 126 or ord(c) < 32:
+                out.append("\\'%02x" % (ord(c) & 0xFF))
+            else:
+                out.append(c)
+        return "".join(out)
+
+    f, r = esc(find), esc(repl)
+    cnt = src.count(f)
+    return (src.replace(f, r) if cnt else src), cnt
+
+
+def _zip_rewrite(p: Path, changes: dict):
+    """Rewrite zip members in place; every other entry is copied as it was."""
+    tmp = p.with_name(p.name + ".kmedit.tmp")
+    with zipfile.ZipFile(p) as zin, zipfile.ZipFile(tmp, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename in changes:
+                data = changes[item.filename].encode("utf-8")
+            zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+            zi.compress_type = item.compress_type
+            zi.external_attr = item.external_attr
+            zout.writestr(zi, data)
+    tmp.replace(p)
+
+
+def _replace_in_file(p: Path, find: str, repl: str):
+    """Find & replace in place. Returns (count, unit). Backs nothing up itself."""
+    ext = p.suffix.lower()
+    kind = doc_kind(p)
+    if kind in PREVIEW_TEXT_KINDS:
+        try:
+            txt = p.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("this file is not UTF-8 text - it is not safe to edit as text here")
+        cnt = txt.count(find)
+        if cnt:
+            p.write_bytes(txt.replace(find, repl).encode("utf-8"))
+        return cnt, "occurrence"
+    if ext == ".rtf":
+        raw = p.read_bytes().decode("latin-1")
+        new, cnt = _rep_rtf(raw, find, repl)
+        if cnt:
+            p.write_bytes(new.encode("latin-1"))
+        return cnt, "occurrence"
+    if ext not in PREVIEW_ZIP_EDIT:
+        raise ValueError("find & replace is not supported inside " + (p.suffix or "this kind of file"))
+    try:
+        with zipfile.ZipFile(p) as z:
+            names = z.namelist()
+            members = {n: z.read(n) for n in names if n.endswith(".xml")}
+    except Exception as e:
+        raise ValueError("this file cannot be opened as an Office document (" + str(e) + ")")
+
+    changes, total, unit = {}, 0, "paragraph"
+    DOCX_P = r"<w:p\b[^>]*/>|<w:p\b[^>]*(?<!/)>.*?</w:p>"
+    DOCX_T = r"<w:t(?:\s[^>]*)?>(.*?)</w:t>|<w:t\s*/>"
+    PPT_P = r"<a:p\b[^>]*/>|<a:p\b[^>]*(?<!/)>.*?</a:p>"
+    PPT_T = r"<a:t(?:\s[^>]*)?>(.*?)</a:t>|<a:t\s*/>"
+    XLS_T = r"<t(?:\s[^>]*)?>(.*?)</t>|<t\s*/>"
+    for name, raw in members.items():
+        src = raw.decode("utf-8", errors="replace")
+        new, n = src, 0
+        if ext in (".docx", ".docm"):
+            if re.fullmatch(r"word/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml", name):
+                new, n = _rep_xml_paras(src, DOCX_P, DOCX_T, find, repl)
+        elif ext in (".xlsx", ".xlsm"):
+            if name == "xl/sharedStrings.xml":
+                new, n = _rep_xml_paras(src, r"<si>.*?</si>", XLS_T, find, repl)
+            elif re.fullmatch(r"xl/(?:worksheets/sheet\d+|comments\d*|threadedComments/threadedComment\d*)\.xml", name):
+                new, n = _rep_xml_nodes(src, XLS_T, find, repl)
+                unit = "cell"
+        elif ext in (".pptx", ".pptm"):
+            if re.fullmatch(r"ppt/(?:slides/slide|notesSlides/notesSlide|charts/chart|diagrams/data)\d*\.xml", name):
+                new, n = _rep_xml_paras(src, PPT_P, PPT_T, find, repl)
+        elif ext in (".odt", ".ods", ".odp"):
+            if name == "content.xml":
+                new, n = _rep_odf_xml(src, find, repl)
+        if n:
+            changes[name] = new
+            total += n
+    if changes:
+        _zip_rewrite(p, changes)
+    return total, unit
+
+
+def preview_edit(d):
+    """Change the file a preview page belongs to. No auth token on purpose (a browser tab cannot
+    send one): the guard is the per-preview token embedded in that page."""
+    import hmac as _hmac
+    slug = str(d.get("slug") or "")
+    if not re.fullmatch(r"[0-9a-f]{16}", slug):
+        return {"ok": False, "error": "bad preview"}
+    if not _hmac.compare_digest(str(d.get("token") or ""), _edit_token(slug)):
+        return {"ok": False, "error": "this page is not allowed to change that file"}
+    try:
+        p, base = _preview_file(slug)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    op = str(d.get("op") or "")
+
+    if op == "save_text":
+        try:
+            if not p.is_file():
+                return {"ok": False, "error": "the file is gone"}
+            if doc_kind(p) not in PREVIEW_TEXT_KINDS:
+                return {"ok": False, "error": "this kind of file cannot be saved as plain text"}
+            content = d.get("content")
+            if not isinstance(content, str):
+                return {"ok": False, "error": "nothing to save"}
+            if len(content.encode("utf-8", "replace")) > 4000000:
+                return {"ok": False, "error": "that text is over 4 MB - too big to save from here"}
+            if p.suffix.lower() == ".json":
+                try:
+                    json.loads(content)
+                except Exception as e:
+                    return {"ok": False, "error": "that is not valid JSON (" + str(e) + ") - nothing was saved"}
+            _edit_backup(p, "save")
+            p.write_text(content, encoding="utf-8")
+            out = {"ok": True, "message": "Saved " + p.name}
+            out.update(_preview_info(p))
+            return out
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    if op == "replace":
+        find = d.get("find")
+        repl = d.get("repl")
+        find = "" if find is None else str(find)
+        repl = "" if repl is None else str(repl)
+        if not find:
+            return {"ok": False, "error": "type the text to find first"}
+        if not p.is_file():
+            return {"ok": False, "error": "the file is gone"}
+        backup = _edit_backup(p, "replace")
+        try:
+            cnt, unit = _replace_in_file(p, find, repl)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        if not cnt:
+            return {"ok": False, "error": "that text was not found in the file"}
+        out = {"ok": True, "count": cnt, "message": f"Replaced in {cnt} {unit}{'' if cnt == 1 else 's'}"}
+        try:
+            out.update(_preview_info(p))
+        except Exception:
+            pass
+        return out
+
+    if op == "rename":
+        new = str(d.get("name") or "").strip()
+        if not new or "/" in new or "\\" in new or new in (".", "..") or new.startswith("."):
+            return {"ok": False, "error": "that is not a valid file name"}
+        if not re.search(r"\.[A-Za-z0-9]{1,8}$", new) and p.suffix:
+            new += p.suffix
+        np_ = p.parent / new
+        if np_.exists() and np_.resolve() != p.resolve():
+            return {"ok": False, "error": "there is already a file called " + new}
+        try:
+            p.rename(np_)
+        except Exception as e:
+            return {"ok": False, "error": f"Could not rename: {e}"}
+        shutil.rmtree(base, ignore_errors=True)
+        out = {"ok": True, "message": "Renamed to " + new, "name": new}
+        try:
+            out.update(_preview_info(np_))
+        except Exception:
+            pass
+        return out
+
+    if op == "duplicate":
+        stem, suf = p.stem, p.suffix
+        np_ = p.with_name(stem + " (copy)" + suf)
+        i = 2
+        while np_.exists():
+            np_ = p.with_name(f"{stem} (copy {i}){suf}")
+            i += 1
+        try:
+            shutil.copy2(p, np_)
+        except Exception as e:
+            return {"ok": False, "error": f"Could not copy: {e}"}
+        out = {"ok": True, "message": "Saved a copy as " + np_.name, "path": rel_to_ws(np_)}
+        try:
+            out.update(_preview_info(np_))
+        except Exception:
+            pass
+        return out
+
+    if op == "delete":
+        if not p.is_file():
+            return {"ok": False, "error": "the file is gone"}
+        backup = _edit_backup(p, "delete")
+        try:
+            p.unlink()
+        except Exception as e:
+            return {"ok": False, "error": f"Could not delete: {e}"}
+        shutil.rmtree(base, ignore_errors=True)
+        return {"ok": True, "message": "Deleted " + p.name + ". A backup copy is in the trash for 7 days."}
+
+    if op == "to_pdf":
+        if not p.is_file():
+            return {"ok": False, "error": "the file is gone"}
+        if doc_kind(p) not in LO_KINDS:
+            return {"ok": False, "error": "only Office documents (Word, Excel, PowerPoint, OpenDocument) and RTF can be turned into a PDF here"}
+        dest = p.with_name(p.stem + ".pdf")
+        i = 2
+        while dest.exists():
+            dest = p.with_name(f"{p.stem} ({i}).pdf")
+            i += 1
+        ok, why = _lo_convert(p, dest)
+        if not ok:
+            return {"ok": False, "error": "LibreOffice could not convert it: " + (why or "unknown reason")}
+        return {"ok": True, "message": "Saved " + dest.name + " next to the original (" + rel_to_ws(dest) + ")",
+                "path": rel_to_ws(dest)}
+
+    return {"ok": False, "error": "unknown operation " + op}
+
 
 
 def act_preview(d):
@@ -1938,6 +2461,15 @@ class Handler(BaseHTTPRequestHandler):
                 length = min(int(self.headers.get("Content-Length") or 0), 400000)
                 data = json.loads(self.rfile.read(length) or b"{}") if length else {}
                 return self._send(200, act_crashlog(data))
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+        # Edits straight from a preview page: a browser tab cannot send the token, so the guard is
+        # the per-preview token that page carries (see preview_edit).
+        if action == "preview-edit":
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), 6000000)
+                data = json.loads(self.rfile.read(length) or b"{}") if length else {}
+                return self._send(200, preview_edit(data))
             except Exception as e:
                 return self._send(200, {"ok": False, "error": f"{type(e).__name__}: {e}"})
         if not self._authed():

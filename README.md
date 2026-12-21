@@ -81,6 +81,19 @@ sudo apt install poppler-utils   # Zorin / Ubuntu
 
 `termux/setup.sh` does it for you. Every other format works with plain Python — no extra packages.
 
+### Editing from the preview page
+
+The preview page has its own small **✏️ Edit** button and a **⋯ More** menu, so you can fix a file without going back to the chat. Every change keeps a backup copy in `~/.kashmoni/trash/` for 7 days.
+
+| What | Which files |
+| --- | --- |
+| **Edit the text** (full editor, saved straight into the file) | Markdown, .txt, code, JSON, .html, .csv |
+| **Find & replace** — every occurrence, styles and layout untouched | .docx / .xlsx / .pptx, .odt / .ods / .odp, .rtf, plus all the text kinds |
+| **Save a PDF copy** next to it | office documents (needs LibreOffice: `sudo apt install libreoffice`, or on the phone `apt install libreoffice-writer libreoffice-calc libreoffice-impress`) |
+| **Make a duplicate**, **Rename**, **Delete** | any previewed file |
+
+Replace in Office files edits the XML inside the zip, so the file keeps its fonts, tables and images (text split across runs is matched per paragraph). Plain-text kinds including CSV are replaced as raw text, so a replacement containing commas or quotes can change how a CSV parses. The preview refreshes itself after each change. PDFs are not editable — their pages are just images — but they can be copied, renamed or downloaded.
+
 ## Read aloud
 
 Tap the 🔇 button in the chat header to make Kash Moni read its replies out loud. Every message also has its own **🔊 Read** and **📋 Copy** buttons underneath it — including messages from earlier chats, so you can scroll back and have any old reply read out or copied without starting a new one. The voice is Microsoft Edge's *natural* neural voice (Ava — female, or Andrew — male); pick one in ⚙ Settings → **Read aloud** → **Reader voice** and tap **▶ Preview voice** to hear it first.
