@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.5.2"
+VERSION = "1.6.1"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
@@ -198,7 +198,7 @@ def shell_env(extra=None):
 # the auth token.
 PREVIEW_DIR = CONFIG_DIR / "previews"
 PREVIEW_MAX_PAGES = 40          # PDF pages rendered as images
-PREVIEW_DPI = 110
+PREVIEW_DPI = 150
 PREVIEW_KEEP = 40               # previews kept on disk
 PREVIEW_MAX_TEXT = 20000        # characters of extracted text given back to the AI
 PREVIEW_COPY_MAX = 400000       # characters of text embedded in the page for the Copy button
@@ -226,6 +226,24 @@ blockquote{border-left:3px solid var(--gold);margin:10px 0;padding:2px 12px;colo
 code{background:#1b2420;padding:1px 5px;border-radius:5px;font-size:13px}
 img.doc{max-width:100%;height:auto;border-radius:12px;border:1px solid var(--line);background:#fff}
 .note{color:var(--muted);font-size:13px;background:var(--panel);border:1px dashed var(--line);border-radius:10px;padding:10px 12px;margin-bottom:14px}
+.failbox{border:1px solid #b4534b;background:#2a1715;border-radius:12px;padding:12px 14px;margin-bottom:14px}
+.failbox .fh{font-weight:700;margin-bottom:6px}
+.failbox .fr{color:var(--muted);font-size:13px;line-height:1.5}
+.failbox .fa{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.failbox .fa button,.failbox .fa a{display:inline-block;background:#1b2420;border:1px solid var(--green);color:var(--text);border-radius:9px;padding:7px 13px;font-size:13px;text-decoration:none;cursor:pointer}
+/* In-app document viewer (#kmv): paged files go black and borderless; everything else keeps its header (Copy, Download) */
+html.kmv.kmv-paged,html.kmv.kmv-paged body{background:#000}
+html.kmv.kmv-paged header{display:none}
+html.kmv.kmv-paged main{--z:100%;padding:0}
+html.kmv.kmv-paged .page{margin:0;border:0;border-radius:0;background:#000;box-shadow:none}
+html.kmv.kmv-paged .page img{width:100%;border-radius:0}
+html.kmv.kmv-paged .pnum{display:none}
+html.kmv.kmv-paged .note,html.kmv.kmv-paged .failbox,html.kmv.kmv-paged pre,html.kmv.kmv-paged iframe{margin:10px}
+html.kmv.kmv-paged details{display:none}
+html.kmv .acts button[data-z],html.kmv .acts button[onclick*="print"]{display:none}
+.kmpill{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:rgba(17,24,21,.9);
+  border:1px solid var(--line);color:var(--text);border-radius:999px;padding:6px 16px;font-size:13px;
+  z-index:40;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 a{color:var(--green)}
 details{margin:16px 0;color:var(--muted)}
 summary{cursor:pointer}
@@ -313,6 +331,39 @@ function copyAll(btn){
     });
   });
 }
+
+function kmOpenOriginal(){
+  try{ if(window.KMViewer && window.KMViewer.openOriginal){ window.KMViewer.openOriginal(); return; } }catch(e){}
+  location.href='__download';
+}
+
+// Full-screen viewer mode: the app opens the page with #kmv -> black, no header, page counter.
+(function kmViewerInit(){
+  if(location.hash.indexOf('kmv')<0) return;
+  document.documentElement.classList.add('kmv');
+  var pages=document.querySelectorAll('.page');
+  if(!pages.length) return;
+  document.documentElement.classList.add('kmv-paged');
+  var pill=document.createElement('div'); pill.className='kmpill'; pill.id='kmpill';
+  document.body.appendChild(pill);
+  var cur=1, busy=false;
+  function upd(){
+    if(busy) return; busy=true;
+    requestAnimationFrame(function(){
+      busy=false;
+      var mid=window.innerHeight*0.5, n=1;
+      for(var i=0;i<pages.length;i++){ if(pages[i].getBoundingClientRect().top<=mid) n=i+1; }
+      cur=n; pill.textContent='Page '+cur+' / '+pages.length+' ▾';
+    });
+  }
+  pill.addEventListener('click', function(){
+    var nx=pages[cur] || pages[0];
+    if(nx && nx.scrollIntoView) nx.scrollIntoView({behavior:'smooth', block:'start'});
+  });
+  window.addEventListener('scroll', upd, {passive:true});
+  window.addEventListener('resize', upd);
+  upd();
+})();
 """
 
 
@@ -651,6 +702,199 @@ def _odp_html(p: Path):
     return "".join(parts), "\n\n".join(lines)
 
 
+
+# ---- Office files -> PDF pages (LibreOffice on this machine, or inside proot-distro on the phone)
+LO_KINDS = ("docx", "xlsx", "pptx", "rtf", "ods", "odp", "legacy")
+LO_MISSING = "missing"
+LO_HINT = ("Page images of Office files need LibreOffice on the machine running the helper: "
+           "<code>sudo apt install libreoffice</code> (PC), or on the phone "
+           "<code>apt install libreoffice-writer libreoffice-calc libreoffice-impress</code> "
+           "inside the proot-distro container (<code>proot-distro install debian</code>).")
+LO_DISTRO = os.environ.get("KASHMONI_LO_DISTRO", "debian")
+
+
+def _lo_backends():
+    """Ways to reach LibreOffice: the local binary, or proot-distro on the phone."""
+    out = []
+    exe = _tool("soffice") or _tool("libreoffice")
+    if exe:
+        out.append({"exe": exe, "pre": [], "root": None})
+        return out
+    pd = _tool("proot-distro")
+    if pd:
+        root = (Path(os.environ.get("PREFIX", "/data/data/com.termux/files/usr"))
+                / "var/lib/proot-distro/containers" / LO_DISTRO / "rootfs")
+        if (root / "usr/bin/soffice").exists():
+            out.append({"exe": pd, "pre": ["login", LO_DISTRO, "--"], "root": root})
+    return out
+
+
+def _lo_reason(tail: str) -> str:
+    """A short human reason taken from LibreOffice's output."""
+    t = (tail or "").strip()
+    low = t.lower()
+    if "password" in low or "encrypted" in low:
+        return "The file is password-protected, so LibreOffice cannot read it."
+    if "source file could not be loaded" in low:
+        return "LibreOffice could not read the file - it may be damaged or not a real Office file."
+    if "took longer" in low:
+        return "LibreOffice took too long to convert this file, so the preview was stopped."
+    if "no export filter" in low or "unsupported" in low:
+        return "LibreOffice has no filter for this kind of file."
+    lines = [x.strip() for x in t.splitlines() if x.strip() and not x.startswith("convert ")]
+    msg = lines[-1] if lines else ""
+    return ("LibreOffice: " + msg[:200]) if msg else "LibreOffice could not convert this file to pages."
+
+
+def _lo_convert(p: Path, dest: Path, timeout=240):
+    """Convert one Office file to a PDF at `dest`. Returns (ok, reason).
+    reason is LO_MISSING when LibreOffice is not installed at all."""
+    backs = _lo_backends()
+    if not backs:
+        return False, LO_MISSING
+    why = ""
+    for b in backs:
+        root = b["root"]
+        if root is not None:                       # inside the proot distro: its /tmp is <rootfs>/tmp
+            work = root / "tmp" / ("kmpv-" + secrets.token_hex(4))
+            inside = "/tmp/" + work.name
+        else:
+            work = Path(tempfile.mkdtemp(prefix="kmpv-"))
+            inside = str(work)
+        try:
+            (work / "out").mkdir(parents=True, exist_ok=True)
+            (work / "home").mkdir(exist_ok=True)
+            name = "src" + p.suffix.lower()
+            shutil.copy2(p, work / name)
+            if root is not None:
+                script = ("export HOME=%s/home; soffice --headless --norestore --nolockcheck "
+                          "-env:UserInstallation=file://%s/profile --convert-to pdf --outdir %s/out %s/%s"
+                          % (inside, inside, inside, inside, name))
+                argv = [b["exe"]] + b["pre"] + ["/bin/sh", "-c", script]
+                env = None
+            else:
+                env = dict(os.environ)
+                env["HOME"] = str(work / "home")
+                argv = [b["exe"], "--headless", "--norestore", "--nolockcheck",
+                        "-env:UserInstallation=file://" + str(work / "profile"),
+                        "--convert-to", "pdf", "--outdir", str(work / "out"), str(work / name)]
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+                tail = (r.stderr or "") + "\n" + (r.stdout or "")
+            except subprocess.TimeoutExpired:
+                tail = "LibreOffice took longer than %d s" % timeout
+            made = work / "out" / "src.pdf"
+            if made.exists() and made.stat().st_size > 800:
+                shutil.copy2(made, dest)
+                return True, ""
+            why = _lo_reason(tail)
+        except Exception as e:
+            why = "Converting with LibreOffice failed: " + _esc(e)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return False, why or "LibreOffice could not convert this file to pages."
+
+
+def _pdf_pages(pdf: Path, out: Path):
+    """Render the first PREVIEW_MAX_PAGES pages of a PDF to PNGs in `out`.
+    Returns (body, text, note, full_txt, total_pages)."""
+    pdftoppm, pdftotext, pdfinfo = _tool("pdftoppm"), _tool("pdftotext"), _tool("pdfinfo")
+    body, text, note, full_txt, total_pages = "", "", "", False, 0
+    if not pdftoppm:
+        return "", "", ("Page images need the poppler tools on the machine running the helper: "
+                        "<code>pkg install poppler</code> (Termux) or <code>sudo apt install poppler-utils</code> (Linux)."), False, 0
+    if pdfinfo:
+        try:
+            r = subprocess.run([pdfinfo, str(pdf)], capture_output=True, text=True, timeout=90)
+            for line in r.stdout.splitlines():
+                if line.lower().startswith("pages:"):
+                    total_pages = int(re.sub(r"\D", "", line.split(":", 1)[1]) or 0)
+        except Exception:
+            total_pages = 0
+    try:
+        subprocess.run([pdftoppm, "-png", "-r", str(PREVIEW_DPI), "-f", "1", "-l", str(PREVIEW_MAX_PAGES),
+                        str(pdf), str(out / "p")], capture_output=True, timeout=900)
+    except Exception as e:
+        note = "Rendering the pages failed: " + _esc(e)
+    imgs = sorted(out.glob("p*.png"), key=lambda q: int(re.sub(r"\D", "", q.stem) or 0))
+    if imgs:
+        body = "\n".join(
+            '<section class="page"><img src="%s" alt="Page %d"><div class="pnum">Page %d</div></section>'
+            % (q.name, i, i) for i, q in enumerate(imgs, 1))
+    if total_pages > len(imgs) and imgs:
+        note = (note + " " if note else "") + "Showing the first %d of %d pages." % (len(imgs), total_pages)
+    if pdftotext:
+        try:
+            r = subprocess.run([pdftotext, "-q", "-f", "1", "-l", "12", str(pdf), "-"],
+                               capture_output=True, text=True, timeout=180)
+            text = r.stdout or ""
+        except Exception:
+            text = ""
+        try:  # whole-document text, used by the Copy button
+            r2 = subprocess.run([pdftotext, "-q", str(pdf), str(out / "doc.txt")],
+                                capture_output=True, text=True, timeout=300)
+            full_txt = r2.returncode == 0 and (out / "doc.txt").exists()
+        except Exception:
+            full_txt = False
+    return body, text, note, full_txt, total_pages
+
+
+def _office_text(p: Path, kind: str, out: Path):
+    """The text-only rendering of an Office file (used when LibreOffice is missing or fails).
+    Returns (body, text, note)."""
+    body, text, note = "", "", ""
+    if kind == "docx":
+        try:
+            body, text = _docx_html(p)
+        except Exception as e:
+            note = "Could not read this Word file (%s)." % _esc(e)
+        if not body:
+            try:
+                text = _text_from_zip_xml(p, r"^word/.*\.xml$")
+                body = "<pre>" + _esc(text) + "</pre>" if text.strip() else ""
+            except Exception:
+                pass
+    elif kind == "xlsx":
+        try:
+            body, text = _xlsx_html(p)
+        except Exception as e:
+            note = "Could not read this spreadsheet (%s)." % _esc(e)
+    elif kind == "pptx":
+        try:
+            body, text = _pptx_html(p)
+        except Exception as e:
+            note = "Could not read this presentation (%s)." % _esc(e)
+    elif kind == "rtf":
+        text = _rtf_text(_read_text(p))
+        body = "".join("<p>%s</p>" % _esc(x) for x in _paragraphs(text))
+        if not body:
+            note = "This RTF file has no readable text in it."
+    elif kind == "ods":
+        try:
+            body, text = _ods_html(p)
+        except Exception as e:
+            note = "Could not read this OpenDocument spreadsheet (%s)." % _esc(e)
+    elif kind == "odp":
+        try:
+            body, text = _odp_html(p)
+        except Exception as e:
+            note = "Could not read this OpenDocument presentation (%s)." % _esc(e)
+    elif kind == "legacy":
+        text = _strings_from_binary(p)
+        body = "<pre><code>" + _esc(text) + "</code></pre>" if text.strip() else ""
+        note = ("This is an old-style binary Office file (.doc/.xls/.ppt). The text below was recovered "
+                "from inside it - for the original layout use Download and open it in Word/Excel.")
+    return body, text, note
+
+
+def _fail_box(reason: str) -> str:
+    """The message shown when page images could not be made (with LibreOffice's own reason)."""
+    return ('<div class="failbox" data-nocopy><div class="fh">\U0001F4F5 Could not make page images of this file</div>'
+            f'<div class="fr">{_esc(reason)}</div>'
+            '<div class="fa"><button onclick="kmOpenOriginal()">\u2197 Open in another app</button>'
+            '<a href="__download">\u2B07 Download the file</a></div></div>')
+
+
 def build_preview(p: Path, force=False) -> dict:
     """Render `p` into PREVIEW_DIR/<slug>/index.html. Returns info about it."""
     kind = doc_kind(p)
@@ -679,86 +923,20 @@ def build_preview(p: Path, force=False) -> dict:
     body, text, note, extra, total_pages = "", "", "", "", 0
     full_txt = False
 
+    lo_fail = ""
     if kind == "pdf":
-        pdftoppm, pdftotext, pdfinfo = _tool("pdftoppm"), _tool("pdftotext"), _tool("pdfinfo")
-        if not pdftoppm:
-            note = ("PDF previews need the poppler tools on the machine running the helper: "
-                    "<code>pkg install poppler</code> (Termux) or <code>sudo apt install poppler-utils</code> (Linux).")
+        body, text, note, full_txt, total_pages = _pdf_pages(p, out)
+    elif kind in LO_KINDS:
+        conv = out / "conv.pdf"
+        ok, why = _lo_convert(p, conv)
+        if ok:
+            body, text, note, full_txt, total_pages = _pdf_pages(conv, out)
         else:
-            if pdfinfo:
-                try:
-                    r = subprocess.run([pdfinfo, str(p)], capture_output=True, text=True, timeout=90)
-                    for line in r.stdout.splitlines():
-                        if line.lower().startswith("pages:"):
-                            total_pages = int(re.sub(r"\D", "", line.split(":", 1)[1]) or 0)
-                except Exception:
-                    total_pages = 0
-            try:
-                subprocess.run([pdftoppm, "-png", "-r", str(PREVIEW_DPI), "-f", "1", "-l", str(PREVIEW_MAX_PAGES),
-                                str(p), str(out / "p")], capture_output=True, timeout=900)
-            except Exception as e:
-                note = f"Rendering the pages failed: {_esc(e)}"
-            imgs = sorted(out.glob("p*.png"), key=lambda q: int(re.sub(r"\D", "", q.stem) or 0))
-            if imgs:
-                body = "\n".join(
-                    f'<section class="page"><img src="{q.name}" alt="Page {i}"><div class="pnum">Page {i}</div></section>'
-                    for i, q in enumerate(imgs, 1))
-            if total_pages > len(imgs) and imgs:
-                note = (note + " " if note else "") + f"Showing the first {len(imgs)} of {total_pages} pages."
-            if pdftotext:
-                try:
-                    r = subprocess.run([pdftotext, "-q", "-f", "1", "-l", "12", str(p), "-"],
-                                       capture_output=True, text=True, timeout=180)
-                    text = r.stdout or ""
-                except Exception:
-                    text = ""
-                try:  # whole-document text, used by the Copy button
-                    r2 = subprocess.run([pdftotext, "-q", str(p), str(out / "doc.txt")],
-                                        capture_output=True, text=True, timeout=300)
-                    full_txt = r2.returncode == 0 and (out / "doc.txt").exists()
-                except Exception:
-                    full_txt = False
-    elif kind == "docx":
-        try:
-            body, text = _docx_html(p)
-        except Exception as e:
-            note = f"Could not read this Word file ({_esc(e)})."
-        if not body:
-            try:
-                text = _text_from_zip_xml(p, r"^word/.*\.xml$")
-                body = "<pre>" + _esc(text) + "</pre>" if text.strip() else ""
-            except Exception:
-                pass
-    elif kind == "xlsx":
-        try:
-            body, text = _xlsx_html(p)
-        except Exception as e:
-            note = f"Could not read this spreadsheet ({_esc(e)})."
-    elif kind == "pptx":
-        try:
-            body, text = _pptx_html(p)
-        except Exception as e:
-            note = f"Could not read this presentation ({_esc(e)})."
-    elif kind == "rtf":
-        text = _rtf_text(_read_text(p))
-        body = "".join(f"<p>{_esc(x)}</p>" for x in _paragraphs(text))
-        if not body:
-            note = "This RTF file has no readable text in it."
-    elif kind == "ods":
-        try:
-            body, text = _ods_html(p)
-        except Exception as e:
-            note = f"Could not read this OpenDocument spreadsheet ({_esc(e)})."
-    elif kind == "odp":
-        try:
-            body, text = _odp_html(p)
-        except Exception as e:
-            note = f"Could not read this OpenDocument presentation ({_esc(e)})."
-    elif kind == "legacy":
-        text = _strings_from_binary(p)
-        body = "<pre><code>" + _esc(text) + "</code></pre>" if text.strip() else ""
-        note = ("This is an old-style binary Office file (.doc/.xls/.ppt). The text below was recovered "
-                "from inside it - for the original layout use Download and open it in Word/Excel.")
+            body, text, note = _office_text(p, kind, out)
+            if why == LO_MISSING:
+                note = LO_HINT + (" " + note if note else "")
+            else:
+                lo_fail = why
     elif kind == "csv":
         try:
             body, text = _csv_html(p)
@@ -798,11 +976,17 @@ def build_preview(p: Path, force=False) -> dict:
         note = "There is no preview for this file type yet - use ⬇ Download."
 
     payload = text.strip()
+    npages = len(list(out.glob("p*.png")))
+    if lo_fail:
+        extra = _fail_box(lo_fail) + extra
+        if payload:
+            note = ("The text below was extracted from the file instead of the page images. "
+                    "It has no formatting or layout.")
     head = (f'<header><div class="t">{_esc(p.name)}</div><div class="sub">{KIND_LABEL.get(kind, "File")}'
             f' · {_size_text(size)}'
-            + (f" · {total_pages} pages" if total_pages else (f" · {len(list(out.glob('p*.png')))} pages" if kind == "pdf" else ""))
+            + (f" · {total_pages or npages} pages" if npages else "")
             + '</div><div class="acts">'
-            + ("" if kind != "pdf" else '<button data-z="100%">Fit</button><button data-z="160%">Zoom</button><button data-z="240%">Zoom +</button>')
+            + ("" if not npages else '<button data-z="100%">Fit</button><button data-z="160%">Zoom</button><button data-z="240%">Zoom +</button>')
             + '<button id="cpbtn" data-copy onclick="copyAll(this)" title="Copy all the text in this file">📋 Copy</button>'
             + '<a href="__download">⬇ Download</a>'
             + '<button onclick="window.print()">🖨 Print</button>'

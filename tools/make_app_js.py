@@ -30,6 +30,7 @@ const PLATFORM = {
   reset: () => native.reset(), // fresh page: nothing from an earlier page is still running
   openExternal: (url) => native.openExternal(url),
   showBrowser: () => native.showBrowser(),
+  openPreview: (url, title) => native.openPreview(url, title), // full-screen document viewer
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
   stopSpeaking: () => native.stopSpeaking(),

@@ -151,6 +151,14 @@ export const native = {
     bridge().saveState(json);
   },
   toast(msg) { try { bridge().toast(String(msg)); } catch { /* ignore */ } },
+  // Full-screen native document viewer (pinch zoom, Save, Share). Returns false on an older app build.
+  openPreview(url, title) {
+    try {
+      const b = bridge();
+      if (b && typeof b.openPreview === "function") { b.openPreview(String(url), String(title || "")); return true; }
+    } catch { /* ignore */ }
+    return false;
+  },
   showBrowser() { try { bridge().showBrowser(); } catch { /* ignore */ } },
   showChat() { try { bridge().showChatView(); } catch { /* ignore */ } },
   exitApp() { try { bridge().exitApp(); } catch { /* ignore */ } },

@@ -48,6 +48,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -96,6 +97,15 @@ public class MainActivity extends Activity {
     private LinearLayout browserBox;
     private EditText urlBar;
     private ProgressBar progress;
+    // ---- full-screen in-app document viewer (overlay above the chat and the browser)
+    private static WebView viewerView;              // survives the activity, like the other two
+    private static boolean viewerShown = false;     // overlay open (restored when the activity returns)
+    private LinearLayout viewerBox;
+    private TextView viewerTitle;
+    private Uri viewerUri;              // the document already saved from this viewer (Share reuses it)
+    private String viewerSavedFor = ""; // the download url viewerUri belongs to
+    private String viewerMime = "";
+    private boolean viewerBusy = false;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     // Browser logs / cancels belong to the page, not to one screen: keep them across recreations
@@ -194,6 +204,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) { }
         if (view == chatView) chatView = null;
         if (view == browserView) browserView = null;
+        if (view == viewerView) { viewerView = null; viewerShown = false; }
         try {
             ui.postDelayed(() -> { try { recreate(); } catch (Throwable ignored) { } }, 60);
         } catch (Throwable ignored) { }
@@ -325,6 +336,43 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(chatView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ---------------- document viewer (top layer: preview page + Save / Share bar)
+        boolean newViewer = (viewerView == null);
+        if (!newViewer && !detachView(viewerView)) { viewerView = null; newViewer = true; }
+        if (newViewer) viewerView = new WebView(viewCtx);
+        setupViewer();
+        viewerBox = new LinearLayout(this);
+        viewerBox.setOrientation(LinearLayout.VERTICAL);
+        viewerBox.setBackgroundColor(Color.BLACK);
+        LinearLayout vbar = new LinearLayout(this);
+        vbar.setOrientation(LinearLayout.HORIZONTAL);
+        vbar.setGravity(Gravity.CENTER_VERTICAL);
+        vbar.setBackgroundColor(PANEL);
+        vbar.setPadding(dp(2), dp(4), dp(2), dp(4));
+        Button vClose = smallButton("\u2715");
+        vClose.setContentDescription("Close preview");
+        vClose.setOnClickListener(v -> closeViewer());
+        viewerTitle = new TextView(this);
+        viewerTitle.setTextColor(Color.WHITE);
+        viewerTitle.setTextSize(15);
+        viewerTitle.setSingleLine(true);
+        viewerTitle.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        viewerTitle.setPadding(dp(4), 0, dp(4), 0);
+        Button vSave = smallButton("\u2B07 Save");
+        vSave.setTextColor(GREEN);
+        vSave.setOnClickListener(v -> viewerDeliver(0));
+        Button vShare = smallButton("\u2197 Share");
+        vShare.setTextColor(GREEN);
+        vShare.setOnClickListener(v -> viewerDeliver(1));
+        vbar.addView(vClose);
+        vbar.addView(viewerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        vbar.addView(vSave);
+        vbar.addView(vShare);
+        viewerBox.addView(vbar);
+        viewerBox.addView(viewerView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        viewerBox.setVisibility(viewerShown ? View.VISIBLE : View.GONE);
+        root.addView(viewerBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(root);
         // Only a freshly created page is loaded. A page that survived the activity must NOT be
@@ -545,6 +593,8 @@ public class MainActivity extends Activity {
             if (tts != null) { tts.shutdown(); tts = null; ttsReady = false; }
             if (chatView != null) { chatView.destroy(); chatView = null; }
             if (browserView != null) { browserView.destroy(); browserView = null; }
+            if (viewerView != null) { viewerView.destroy(); viewerView = null; }
+            viewerShown = false;
         }
         if (viewCtx != null) viewCtx.setBaseContext(appCtx);  // never keep a dead activity in there
         super.onDestroy();
@@ -696,6 +746,257 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** The document viewer's WebView: the helper's preview page opened in its clean #kmv mode. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private void setupViewer() {
+        WebSettings s = viewerView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setSupportZoom(true);
+        s.setBuiltInZoomControls(true);
+        s.setDisplayZoomControls(false);
+        s.setMediaPlaybackRequiresUserGesture(true);
+        viewerView.setBackgroundColor(Color.BLACK);
+        viewerView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        viewerView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                return rendererGone(view, detail);
+            }
+        });
+        // Lets the preview page's "Open in another app" button ask the app (it calls KMViewer.openOriginal()).
+        viewerView.addJavascriptInterface(new ViewerBridge(), "KMViewer");
+        // Only the helper on this phone serves preview pages; nothing else may load in here.
+        viewerView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                String u = req.getUrl() == null ? "" : req.getUrl().toString();
+                if (u.contains("__download")) {   // the page's "Download" link
+                    viewerDeliver(0);
+                    return true;
+                }
+                if (u.startsWith("http://127.0.0.1") || u.startsWith("http://localhost")) return false;
+                try { startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl())); } catch (Exception ignored) { }
+                return true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (req != null && !req.isForMainFrame()) return;
+                toast("Could not open the preview" + (err == null || err.getDescription() == null ? "" : " (" + err.getDescription() + ")"));
+            }
+        });
+    }
+
+    /** Show the viewer on a helper preview URL (the page itself switches to its clean #kmv mode). */
+    private void openViewer(String url, String title) {
+        if (viewerView == null || viewerBox == null) return;
+        viewerUri = null;
+        viewerSavedFor = "";
+        viewerMime = "";
+        viewerTitle.setText(title == null ? "" : title);
+        viewerShown = true;
+        viewerBox.setVisibility(View.VISIBLE);
+        hideKeyboard();
+        viewerView.loadUrl(url.contains("#") ? url : url + "#kmv");
+    }
+
+    private void closeViewer() {
+        viewerShown = false;
+        if (viewerBox != null) viewerBox.setVisibility(View.GONE);
+        if (viewerView != null) viewerView.loadUrl("about:blank");
+    }
+
+    /** The original document behind the preview page that is open right now. */
+    private String viewerDownloadUrl() {
+        String u = viewerView == null ? null : viewerView.getUrl();
+        if (u == null) return "";
+        int h = u.indexOf('#');
+        if (h >= 0) u = u.substring(0, h);
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        int sl = u.lastIndexOf('/');
+        return sl > 0 ? u.substring(0, sl + 1) + "__download" : "";
+    }
+
+    /** Deliver the open document: 0 = save to Downloads, 1 = Android share sheet, 2 = open with another app. */
+    private void viewerDeliver(final int mode) {
+        final String dl = viewerDownloadUrl();
+        if (dl.isEmpty()) { toast("Nothing to save"); return; }
+        if (viewerUri != null && dl.equals(viewerSavedFor)) {
+            if (mode == 1) { shareUri(viewerUri, viewerMime); return; }
+            if (mode == 2) { openUri(viewerUri, viewerMime); return; }
+        }
+        if (viewerBusy) { toast("Still saving the file\u2026"); return; }
+        viewerBusy = true;
+        if (mode == 0) toast("Saving\u2026");
+        new Thread(() -> {
+            try {
+                final Saved f = saveToDownloads(dl, "");
+                ui.post(() -> {
+                    viewerUri = f.uri;
+                    viewerSavedFor = dl;
+                    viewerMime = f.mime;
+                    viewerBusy = false;
+                    if (mode == 0) toast("Saved to " + f.where);
+                    else if (mode == 1) { toast("Saved to " + f.where); shareUri(f.uri, f.mime); }
+                    else openUri(f.uri, f.mime);
+                });
+            } catch (final Exception e) {
+                ui.post(() -> {
+                    viewerBusy = false;
+                    toast("Could not save the file: " + shortErr(e));
+                });
+            }
+        }).start();
+    }
+
+    /** The preview page's "Open in another app" button (JS: KMViewer.openOriginal()). */
+    public class ViewerBridge {
+        @JavascriptInterface
+        public void openOriginal() { ui.post(() -> viewerDeliver(2)); }
+    }
+
+    private void shareUri(Uri uri, String mime) {
+        if (uri == null) { toast("Share needs Android 10 or newer"); return; }
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType(mime == null || mime.isEmpty() ? "*/*" : mime);
+            i.putExtra(Intent.EXTRA_STREAM, uri);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "Share document"));
+        } catch (Exception e) {
+            toast("No app to share with");
+        }
+    }
+
+    private void openUri(Uri uri, String mime) {
+        if (uri == null) { toast("Opening in another app needs Android 10 or newer"); return; }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, mime == null || mime.isEmpty() ? "*/*" : mime);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "Open with"));
+        } catch (Exception e) {
+            toast("No app on the phone can open this file");
+        }
+    }
+
+    private static String shortErr(Exception e) {
+        String m = e.getMessage();
+        return e.getClass().getSimpleName() + (m == null ? "" : ": " + m);
+    }
+
+    private static class Saved { String where; Uri uri; String mime; }
+
+    private static String mimeFor(String name) {
+        String n = name.toLowerCase(Locale.US);
+        int d = n.lastIndexOf('.');
+        String e = d < 0 ? "" : n.substring(d + 1);
+        switch (e) {
+            case "pdf": return "application/pdf";
+            case "doc": return "application/msword";
+            case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "xls": return "application/vnd.ms-excel";
+            case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "ppt": return "application/vnd.ms-powerpoint";
+            case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            case "odt": return "application/vnd.oasis.opendocument.text";
+            case "ods": return "application/vnd.oasis.opendocument.spreadsheet";
+            case "odp": return "application/vnd.oasis.opendocument.presentation";
+            case "rtf": return "application/rtf";
+            case "csv": return "text/csv";
+            case "md": return "text/markdown";
+            case "txt": return "text/plain";
+            case "json": return "application/json";
+            case "zip": return "application/zip";
+            case "png": return "image/png";
+            case "jpg": case "jpeg": return "image/jpeg";
+            default: return "application/octet-stream";
+        }
+    }
+
+    /** The file name from a Content-Disposition header ("attachment; filename=\u2026"). */
+    private static String nameFromDisposition(String disp) {
+        if (disp == null) return "";
+        try {
+            int i = disp.indexOf("filename*=");
+            if (i >= 0) {
+                String v = disp.substring(i + 10).split(";")[0].trim();
+                int q = v.indexOf("''");
+                if (q >= 0) v = v.substring(q + 2);
+                return java.net.URLDecoder.decode(v, "UTF-8");
+            }
+            i = disp.indexOf("filename=");
+            if (i >= 0) {
+                String v = disp.substring(i + 9).split(";")[0].trim();
+                if (v.length() > 1 && v.startsWith("\"") && v.endsWith("\"")) v = v.substring(1, v.length() - 1);
+                return v;
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    /**
+     * Download url into Downloads (MediaStore on Android 10+, the app folder before that).
+     * filename: "name.ext", or "sub/name.ext" for a Downloads subfolder; empty = take the name
+     * from the server's Content-Disposition (the document viewer's Save / Share).
+     */
+    private Saved saveToDownloads(String url, String filename) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(120000);
+            int status = c.getResponseCode();
+            if (status >= 400) throw new Exception("HTTP " + status);
+            String sub = "";
+            String name = filename == null ? "" : filename;
+            int slash = name.lastIndexOf('/');
+            if (slash >= 0) { sub = name.substring(0, slash); name = name.substring(slash + 1); }
+            name = name.trim();
+            if (name.isEmpty()) name = nameFromDisposition(c.getHeaderField("Content-Disposition")).trim();
+            if (name.isEmpty()) name = "document";
+            name = name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_");
+            if (name.startsWith(".")) name = "document" + name;
+            String mime = mimeFor(name);
+            Saved f = new Saved();
+            f.mime = mime;
+            OutputStream out;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                v.put(MediaStore.Downloads.MIME_TYPE, mime);
+                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + (sub.isEmpty() ? "" : "/" + sub));
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new Exception("Could not create the file in Downloads");
+                out = getContentResolver().openOutputStream(uri);
+                if (out == null) {
+                    try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) { }
+                    throw new Exception("Could not write to Downloads");
+                }
+                f.uri = uri;
+                f.where = "Downloads/" + (sub.isEmpty() ? "" : sub + "/") + name;
+            } else {
+                File dir = new File(getExternalFilesDir(null), sub);
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+                File file = new File(dir, name);
+                out = new FileOutputStream(file);
+                f.where = file.getAbsolutePath();
+            }
+            try (InputStream in = c.getInputStream(); OutputStream o = out) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+            }
+            return f;
+        } finally {
+            c.disconnect();
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
@@ -712,6 +1013,10 @@ public class MainActivity extends Activity {
         b.setMinimumWidth(dp(40));
         b.setPadding(dp(8), 0, dp(8), 0);
         return b;
+    }
+
+    private void toast(String msg) {
+        ui.post(() -> { try { Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show(); } catch (Exception ignored) { } });
     }
 
     private static String fixUrl(String t) {
@@ -764,6 +1069,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (viewerShown) { closeViewer(); return; }
         if (chatView.getVisibility() != View.VISIBLE) {
             if (browserView.canGoBack()) browserView.goBack();
             else showChat(true);
@@ -1125,52 +1431,29 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void download(String id, String url, String filename) {
             new Thread(() -> {
-                HttpURLConnection c = null;
                 try {
-                    c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setConnectTimeout(20000);
-                    c.setReadTimeout(120000);
-                    int status = c.getResponseCode();
-                    if (status >= 400) { done(id, err("HTTP " + status)); return; }
-                    String name = filename;
-                    String sub = "";
-                    int slash = filename.lastIndexOf('/');
-                    if (slash > 0) { sub = filename.substring(0, slash); name = filename.substring(slash + 1); }
-                    OutputStream out;
-                    String where;
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        ContentValues v = new ContentValues();
-                        v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                        v.put(MediaStore.Downloads.MIME_TYPE, name.endsWith(".zip") ? "application/zip" : "application/octet-stream");
-                        v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + (sub.isEmpty() ? "" : "/" + sub));
-                        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                        if (uri == null) { done(id, err("Could not create the file in Downloads")); return; }
-                        out = getContentResolver().openOutputStream(uri);
-                        where = "Downloads/" + (sub.isEmpty() ? "" : sub + "/") + name;
-                    } else {
-                        File dir = new File(getExternalFilesDir(null), sub);
-                        //noinspection ResultOfMethodCallIgnored
-                        dir.mkdirs();
-                        File f = new File(dir, name);
-                        out = new FileOutputStream(f);
-                        where = f.getAbsolutePath();
-                    }
-                    try (InputStream in = c.getInputStream(); OutputStream o = out) {
-                        byte[] buf = new byte[16384];
-                        int n;
-                        while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
-                    }
+                    Saved f = saveToDownloads(url, filename);
                     JSONObject res = new JSONObject();
                     res.put("ok", true);
-                    res.put("path", where);
+                    res.put("path", f.where);
                     done(id, res);
-                    toast("Saved to " + where);
+                    ui.post(() -> toast("Saved to " + f.where));
                 } catch (Exception e) {
-                    done(id, err(e.getClass().getSimpleName() + ": " + e.getMessage()));
-                } finally {
-                    if (c != null) c.disconnect();
+                    done(id, err(shortErr(e)));
                 }
             }).start();
+        }
+
+        /** Open the full-screen in-app document viewer on a preview URL (helper page, #kmv mode). */
+        @JavascriptInterface
+        public void openPreview(String url, String title) {
+            ui.post(() -> openViewer(url, title));
+        }
+
+        /** Close the document viewer. */
+        @JavascriptInterface
+        public void closePreview() {
+            ui.post(() -> closeViewer());
         }
 
         /** Control the built-in browser. action: open, eval, state, back, reload, screenshot, console, network, clear */

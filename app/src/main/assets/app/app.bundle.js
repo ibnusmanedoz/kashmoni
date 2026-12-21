@@ -1820,6 +1820,18 @@ ${lines.join("\n").slice(0, 6e4)}`;
       } catch {
       }
     },
+    // Full-screen native document viewer (pinch zoom, Save, Share). Returns false on an older app build.
+    openPreview(url, title) {
+      try {
+        const b = bridge();
+        if (b && typeof b.openPreview === "function") {
+          b.openPreview(String(url), String(title || ""));
+          return true;
+        }
+      } catch {
+      }
+      return false;
+    },
     showBrowser() {
       try {
         bridge().showBrowser();
@@ -2148,6 +2160,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     // fresh page: nothing from an earlier page is still running
     openExternal: (url) => native.openExternal(url),
     showBrowser: () => native.showBrowser(),
+    openPreview: (url, title) => native.openPreview(url, title),
+    // full-screen document viewer
     voiceInput: () => native.voiceInput(),
     speak: (t) => native.speak(t),
     stopSpeaking: () => native.stopSpeaking(),
@@ -2580,6 +2594,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (!a || !a.url) return;
     const base = (settings.helperUrl || "").replace(/\/$/, "");
     const url = /^https?:/i.test(a.url) ? a.url : base + a.url;
+    if (PLATFORM.openPreview && PLATFORM.openPreview(url, a.title || "")) return;
     if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
       chrome.tabs.create({ url });
       return;

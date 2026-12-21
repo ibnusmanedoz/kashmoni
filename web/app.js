@@ -21,6 +21,7 @@ const PLATFORM = {
   reset: () => native.reset(), // fresh page: nothing from an earlier page is still running
   openExternal: (url) => native.openExternal(url),
   showBrowser: () => native.showBrowser(),
+  openPreview: (url, title) => native.openPreview(url, title), // full-screen document viewer
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
   stopSpeaking: () => native.stopSpeaking(),
@@ -383,11 +384,13 @@ function artifactCard(a) {
   return "";
 }
 
-// Opens a document preview in the browser (the app's own browser tab on Android).
+// Opens a document preview: full-screen in the Android app, a browser tab in the PC extension.
 async function openDocument(a) {
   if (!a || !a.url) return;
   const base = (settings.helperUrl || "").replace(/\/$/, "");
   const url = /^https?:/i.test(a.url) ? a.url : base + a.url;
+  // Android app: native full-screen viewer (pinch zoom + Save / Share bar)
+  if (PLATFORM.openPreview && PLATFORM.openPreview(url, a.title || "")) return;
   if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) { chrome.tabs.create({ url }); return; }
   try {
     await PLATFORM.runTool("open_url", { url }, { settings, confirm: async () => true, http: PLATFORM.http });
