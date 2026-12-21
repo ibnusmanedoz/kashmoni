@@ -200,6 +200,7 @@ PREVIEW_DIR = CONFIG_DIR / "previews"
 PREVIEW_MAX_PAGES = 40          # PDF pages rendered as images
 PREVIEW_DPI = 150
 PREVIEW_KEEP = 40               # previews kept on disk
+PREVIEW_FMT = 2                 # bump when the preview page itself changes (old pages are rebuilt)
 PREVIEW_EDIT_JS = r"""
 function kmPost(op, extra){
   var body = Object.assign({slug: KMEDIT.slug, token: KMEDIT.token, op: op}, extra || {});
@@ -1114,7 +1115,9 @@ def build_preview(p: Path, force=False) -> dict:
     index = out / "index.html"
     meta_file = out / "info.json"
     try:
-        fresh = (not force) and index.exists() and meta_file.exists() and index.stat().st_mtime >= p.stat().st_mtime
+        fresh = ((not force) and index.exists() and meta_file.exists()
+                 and index.stat().st_mtime >= p.stat().st_mtime
+                 and json.loads(meta_file.read_text()).get("fmt") == PREVIEW_FMT)
     except Exception:
         fresh = False
     if fresh:
@@ -1238,7 +1241,7 @@ def build_preview(p: Path, force=False) -> dict:
             + PREVIEW_JS + PREVIEW_EDIT_JS + "</script></body></html>")
     index.write_text(page, encoding="utf-8")
 
-    info = {"slug": slug, "kind": kind, "title": p.name, "size": size, "pages": total_pages,
+    info = {"slug": slug, "kind": kind, "title": p.name, "size": size, "pages": total_pages, "fmt": PREVIEW_FMT,
             "text": payload[:PREVIEW_MAX_TEXT], "note": re.sub(r"<[^>]+>", "", note)}
     meta_file.write_text(json.dumps(info))
     _tidy_previews()
