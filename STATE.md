@@ -12,6 +12,19 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-21: **Document previews get a real full-screen viewer on the phone.** Build 54
+  (commit 6166d2f, CI 50820333814 green, release build-54, APK 503334 bytes) + helper 1.6.1
+  (deployed to ~/kashmoni, restarted). MainActivity: WebView overlay `viewerView` +
+  `openViewer/closeViewer`, `Bridge.openPreview(url,title)` (JS `web/native.js openPreview`,
+  exposed by tools/make_app_js.py), `viewerDeliver(0=Download,1=Share,2=Open in another app)`,
+  `saveToDownloads` via MediaStore (no FileProvider needed; Share/Open only work on Android 10+),
+  `class ViewerBridge` = `KMViewer.openOriginal()`, back button closes it. Helper: preview page
+  `#kmv` mode (`html.kmv`/`html.kmv-paged` CSS + `kmViewerInit()` with `.kmpill` "Page N / M ▾"),
+  clear failbox for LibreOffice errors, no plain-text fallback for office kinds.
+  Verified: all 12 kinds in ~/KashMoniProjects/doc-preview-test convert OK with the new page
+  (deck.pptx/deck.odp/sheet.ods regenerated valid via LibreOffice; test_preview.py = POST /preview).
+  Pitfall: `onRenderProcessGone` exists on WebViewClient only — putting it on WebChromeClient
+  broke the first CI run (fixed in 6166d2f).
 - 2026-12-20 (2): build 51 STILL crashed with 3 photos. app-log.txt showed the real cause:
   `Bridge.saveState` died in `JSONObject`/`json.getBytes(UTF_8)` — 88 MB allocation, heap
   235/256 MB. Old chats kept every photo + generated image as base64, so state.json had grown
@@ -79,5 +92,7 @@ Known problems
 - `:app` cannot be built in Termux (no Android SDK); only CI verifies the app module.
 
 Next steps
+- Device check of the new document viewer (build 54 + helper 1.6.1): docx/xlsx/pptx/odp/ods/doc/rtf
+  previews, Close/Share/Download/page pill/pinch zoom, "Open in another app" on a failing file.
 - Confirm the default model (the cheap-default commit dcca9c3 is reverted on main).
 - Watch the Spending line: avg input tokens/call + cached % after a day of use.
