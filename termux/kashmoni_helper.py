@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
@@ -200,7 +200,7 @@ PREVIEW_DIR = CONFIG_DIR / "previews"
 PREVIEW_MAX_PAGES = 40          # PDF pages rendered as images
 PREVIEW_DPI = 150
 PREVIEW_KEEP = 40               # previews kept on disk
-PREVIEW_FMT = 2                 # bump when the preview page itself changes (old pages are rebuilt)
+PREVIEW_FMT = 3                 # bump when the preview page itself changes (old pages are rebuilt)
 PREVIEW_EDIT_JS = r"""
 function kmPost(op, extra){
   var body = Object.assign({slug: KMEDIT.slug, token: KMEDIT.token, op: op}, extra || {});
@@ -238,6 +238,63 @@ function kmGoSlug(slug){
 function kmBusy(btn, text){ btn.disabled = true; btn.textContent = text; }
 function kmIdle(btn, text){ btn.disabled = false; btn.textContent = text; }
 
+function kmEsc(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+var KMB_TAG = {h:'heading', l:'list item', c:'table cell'};
+
+function kmBlockEdit(b){
+  var m = kmSheet('Paragraph ' + (b.i + 1) + ' of ' + KMEDIT.name,
+    '<textarea id="kmb-ta" spellcheck="true"></textarea>'
+    + '<div class="hint">Retype the words of this paragraph. Its style (heading, list, table cell, bold) and the rest of it stay. Line breaks in the box become line breaks in Word. A backup copy goes to the trash first.</div>',
+    [{label:'\ud83d\udcbe Save this paragraph', id:'kmb-save', click: function(btn, m){
+        var ta = m.querySelector('#kmb-ta');
+        if(ta.value === (b.t || '')){ toast('Nothing changed'); return; }
+        kmBusy(btn, 'Saving...');
+        kmPost('set_block', {i: b.i, text: ta.value}).then(function(res){
+          if(!res.ok){ kmIdle(btn, '\ud83d\udcbe Save this paragraph'); toast(res.error || 'Could not save'); return; }
+          toast(res.message || 'Saved');
+          setTimeout(function(){ location.reload(); }, 550);
+        });
+      }},
+     {label:'\u2190 Back to the list', click: function(){ kmBlocksUI(); }},
+     {label:'Cancel', click: kmClose}]);
+  var ta = m.querySelector('#kmb-ta');
+  ta.value = b.t || '';
+  setTimeout(function(){ try{ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }catch(e){} }, 60);
+}
+
+function kmBlocksUI(){
+  var bs = KMEDIT.blocks || [];
+  if(!bs.length){ toast('This file has no paragraphs to edit'); return; }
+  var m = kmSheet('Edit paragraphs \u00b7 ' + KMEDIT.name,
+    '<input id="kmb-find" class="kmin" placeholder="Find a paragraph by its words" autocomplete="off" autocapitalize="off">'
+    + '<div class="kmblist" id="kmb-list"></div>'
+    + '<div class="hint" id="kmb-hint"></div>', []);
+  var list = m.querySelector('#kmb-list'), find = m.querySelector('#kmb-find'), hint = m.querySelector('#kmb-hint');
+  function draw(){
+    var q = find.value.trim().toLowerCase(), shown = 0;
+    list.innerHTML = '';
+    bs.forEach(function(b){
+      if(q && (b.t || '').toLowerCase().indexOf(q) < 0) return;
+      shown++;
+      var el = document.createElement('button');
+      el.className = 'kmb' + (b.k ? ' kmb-' + b.k : '');
+      var tag = KMB_TAG[b.k] || '';
+      el.innerHTML = '<span class="kmbn">' + (b.i + 1) + (tag ? ' \u00b7 ' + tag : '') + '</span>'
+        + '<span class="kmbt">' + (b.t ? kmEsc(b.t) : '<i>(empty paragraph)</i>') + '</span>';
+      el.addEventListener('click', function(){ kmBlockEdit(b); });
+      list.appendChild(el);
+    });
+    if(!shown) list.innerHTML = '<div class="hint">No paragraph here has those words. Try fewer of them.</div>';
+    hint.textContent = 'Tap a paragraph to retype it.'
+      + (KMEDIT.blocksMore ? ' The first ' + bs.length + ' of ' + (bs.length + KMEDIT.blocksMore) + ' paragraphs are listed - use Find & replace for the rest.' : '');
+  }
+  find.addEventListener('input', draw);
+  draw();
+}
+
 function kmMenu(){
   var m = kmSheet('What do you want to do?', '<div class="kmlist"></div>', []);
   var list = m.querySelector('.kmlist');
@@ -246,6 +303,7 @@ function kmMenu(){
     b.addEventListener('click', function(){ kmClose(); fn(); });
     list.appendChild(b);
   }
+  if(KMEDIT.blocks && KMEDIT.blocks.length) add('\ud83d\udcdd Edit a paragraph', kmBlocksUI);
   if(KMEDIT.text) add('\u270f\ufe0f Edit the text', kmEditText);
   if(KMEDIT.replace) add('\ud83d\udd0e Find & replace inside the file', kmReplaceUI);
   if(KMEDIT.pdf) add('\ud83d\udcc4 Save a PDF copy next to it', kmToPdf);
@@ -255,6 +313,7 @@ function kmMenu(){
 }
 
 function kmQuickEdit(){
+  if(KMEDIT.blocks && KMEDIT.blocks.length) return kmBlocksUI();
   if(KMEDIT.text) return kmEditText();
   if(KMEDIT.replace) return kmReplaceUI();
   return kmMenu();
@@ -412,6 +471,7 @@ iframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:12px;ba
 .cmodal .bar b{flex:1;font-size:14px}
 .cmodal .hint{color:var(--muted);font-size:12.5px}
 .cmodal textarea{flex:1;width:100%;background:#0f1513;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;resize:none}
+#kmb-ta{flex:0 0 auto;min-height:150px;max-height:46vh}
 /* Edit sheet (straight from the preview page) */
 .cmodal button{background:transparent;border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
 .cmodal button:hover:not(:disabled){border-color:var(--green);color:var(--green)}
@@ -420,6 +480,14 @@ iframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:12px;ba
 .kmlist{display:flex;flex-direction:column;gap:9px}
 .kmlist button{width:100%;text-align:left;background:#1b2420;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:12px 14px;font:inherit;font-size:14px}
 .kmin{width:100%;background:#0f1513;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px;font:15px/1.4 inherit}
+.kmblist{display:flex;flex-direction:column;gap:7px}
+.kmblist button.kmb{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;background:#1b2420;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:9px 12px;font:inherit;font-size:13.5px}
+.kmb .kmbn{color:var(--muted);font-size:11px}
+.kmb .kmbt{white-space:pre-wrap;word-break:break-word}
+.kmb-h .kmbt{font-weight:700;font-size:15px}
+.kmb-l .kmbt{padding-left:14px}
+.kmb-l .kmbt:before{content:"\2022  "}
+.kmb-c .kmbt{padding-left:11px;border-left:2px solid var(--green)}
 .kmfab{position:fixed;right:10px;top:10px;z-index:30;display:none;gap:8px}
 html.kmv.kmv-paged .kmfab{display:flex}
 .kmfab button{background:rgba(17,24,21,.88);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 13px;font:inherit;font-size:14px;cursor:pointer;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
@@ -1210,6 +1278,16 @@ def build_preview(p: Path, force=False) -> dict:
             km_edit["src"] = p.read_bytes().decode("utf-8")
         except Exception:
             km_edit["text"] = False
+    km_edit["blocks"] = []
+    km_edit["blocksMore"] = 0
+    if p.suffix.lower() in PREVIEW_BLOCKS:
+        try:
+            with zipfile.ZipFile(p) as z:
+                _dx = z.read("word/document.xml").decode("utf-8", "replace")
+            km_edit["blocks"], _dtot = _docx_blocks(_dx)
+            km_edit["blocksMore"] = max(0, _dtot - len(km_edit["blocks"]))
+        except Exception:
+            km_edit["blocks"] = []
     if lo_fail:
         extra = _fail_box(lo_fail) + extra
         if payload:
@@ -1261,6 +1339,10 @@ def _tidy_previews():
 PREVIEW_TEXT_KINDS = ("md", "text", "json", "csv", "html")      # previewed as selectable text
 PREVIEW_ZIP_EDIT = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".odt", ".ods", ".odp")
 PREVIEW_EDIT_MAX = 400000        # a text file bigger than this is not offered for editing in the page
+PREVIEW_BLOCKS = (".docx", ".docm")   # Word files get the paragraph-by-paragraph editor
+DOCX_P_RE = r"<w:p\b[^>]*/>|<w:p\b[^>]*(?<!/)>.*?</w:p>"
+DOCX_T_RE = r"<w:t(?:\s[^>]*)?>(.*?)</w:t>|<w:t\s*/>"
+DOCX_BLOCKS_MAX = 1200           # paragraphs listed in the page's paragraph editor
 
 
 def _edit_token(slug: str) -> str:
@@ -1467,6 +1549,108 @@ def _replace_in_file(p: Path, find: str, repl: str):
     return total, unit
 
 
+_DOCX_RUN_TOK = re.compile(r"<w:t(?:\s[^>]*)?>(.*?)</w:t>|<w:t\s*/>|<w:tab\s*/>|<w:br\s*/>|<w:cr\s*/>", re.S)
+
+
+def _docx_plain(blk: str) -> str:
+    """Plain text of one <w:p> block (plain <w:tab/> and <w:br/> become a tab and a newline)."""
+    out = []
+    for m in _DOCX_RUN_TOK.finditer(blk):
+        if m.group(1) is not None:
+            out.append(_unesc(m.group(1)))
+        elif m.group(0).startswith("<w:tab"):
+            out.append("\t")
+        elif m.group(0).startswith("<w:t"):
+            out.append("")
+        else:
+            out.append("\n")
+    return "".join(out)
+
+
+def _docx_node_xml(text: str) -> str:
+    """Run content for a paragraph's new text: <w:t> chunks with <w:tab/> / <w:br/> between them.
+    It replaces the paragraph's first <w:t>, so it stays inside the same run."""
+    out, buf = [], []
+
+    def flush():
+        out.append('<w:t xml:space="preserve">' + _xml_escape("".join(buf)) + "</w:t>")
+        del buf[:]
+
+    for ch in text:
+        if ch == "\t":
+            flush()
+            out.append("<w:tab/>")
+        elif ch == "\n":
+            flush()
+            out.append("<w:br/>")
+        else:
+            buf.append(ch)
+    flush()
+    return "".join(out)
+
+
+def _docx_blocks(src: str):
+    """Paragraph list of a Word document's main part: [{i, t, k}], and the total paragraph count.
+    `i` is the paragraph's place among every <w:p> in document.xml - the same order _docx_set_block uses."""
+    blocks, n, depth = [], 0, 0
+    tok = re.compile(r"<w:tbl\b[^>]*>|</w:tbl>|" + DOCX_P_RE, re.S)
+    for m in tok.finditer(src):
+        t = m.group(0)
+        if t.startswith("<w:tbl"):
+            depth += 1
+            continue
+        if t.startswith("</w:tbl"):
+            depth = max(0, depth - 1)
+            continue
+        i = n
+        n += 1
+        if len(blocks) >= DOCX_BLOCKS_MAX:
+            continue
+        st = re.search(r'<w:pStyle w:val="([^"]*)"', t)
+        st = st.group(1) if st else ""
+        if re.search(r"<w:numPr\b", t):
+            k = "l"
+        elif re.search(r"(?i)heading|title|berschrift|titre|titolo|titulo", st):
+            k = "h"
+        elif depth:
+            k = "c"
+        else:
+            k = ""
+        blocks.append({"i": i, "t": _docx_plain(t), "k": k})
+    return blocks, n
+
+
+def _docx_set_block(src: str, i: int, text: str):
+    """Put `text` into paragraph `i` of document.xml. Returns (new_xml, error).
+    The paragraph style and its runs' other content (images, field codes) stay; the words go into
+    the paragraph's first text node and the other text nodes are emptied."""
+    ms = list(re.finditer(DOCX_P_RE, src, re.S))
+    if i < 0 or i >= len(ms):
+        return None, "that paragraph is no longer in the document - reopen the file"
+    m = ms[i]
+    blk = m.group(0)
+    if _docx_plain(blk) == text:
+        return src, ""
+    nodes = list(re.finditer(DOCX_T_RE, blk, re.S))
+    if not nodes:
+        if not text.strip():
+            return src, ""
+        new = _docx_node_xml(text)
+        if blk.endswith("/>"):
+            newblk = blk[:-2].rstrip() + "><w:r>" + new + "</w:r></w:p>"
+        else:
+            end = blk.rindex("</w:p>")
+            newblk = blk[:end] + "<w:r>" + new + "</w:r>" + blk[end:]
+        return src[:m.start()] + newblk + src[m.end():], ""
+    out, last = [], 0
+    for j, nd in enumerate(nodes):
+        out.append(blk[last:nd.start()])
+        out.append(_docx_node_xml(text) if j == 0 else _set_xml_node(nd.group(0), ""))
+        last = nd.end()
+    out.append(blk[last:])
+    return src[:m.start()] + "".join(out) + src[m.end():], ""
+
+
 def preview_edit(d):
     """Change the file a preview page belongs to. No auth token on purpose (a browser tab cannot
     send one): the guard is the per-preview token embedded in that page."""
@@ -1523,6 +1707,44 @@ def preview_edit(d):
         if not cnt:
             return {"ok": False, "error": "that text was not found in the file"}
         out = {"ok": True, "count": cnt, "message": f"Replaced in {cnt} {unit}{'' if cnt == 1 else 's'}"}
+        try:
+            out.update(_preview_info(p))
+        except Exception:
+            pass
+        return out
+
+    if op == "set_block":
+        # the paragraph editor: rewrite one paragraph of a Word file (see _docx_blocks)
+        if p.suffix.lower() not in PREVIEW_BLOCKS:
+            return {"ok": False, "error": "editing a paragraph at a time works for Word files (.docx) - use Find & replace for this one"}
+        try:
+            i = int(d.get("i"))
+        except Exception:
+            return {"ok": False, "error": "bad paragraph number"}
+        text = d.get("text")
+        if not isinstance(text, str):
+            return {"ok": False, "error": "nothing to save"}
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if len(text) > 20000:
+            return {"ok": False, "error": "that paragraph is too long to save from here"}
+        if not p.is_file():
+            return {"ok": False, "error": "the file is gone"}
+        try:
+            with zipfile.ZipFile(p) as z:
+                src = z.read("word/document.xml").decode("utf-8", "replace")
+        except Exception as e:
+            return {"ok": False, "error": "this file cannot be opened as a Word document (" + str(e) + ")"}
+        new, why = _docx_set_block(src, i, text)
+        if new is None:
+            return {"ok": False, "error": why}
+        if new == src:
+            return {"ok": True, "message": "Nothing changed in that paragraph"}
+        _edit_backup(p, "paragraph")
+        try:
+            _zip_rewrite(p, {"word/document.xml": new})
+        except Exception as e:
+            return {"ok": False, "error": "could not save: " + str(e)}
+        out = {"ok": True, "message": f"Saved paragraph {i + 1}"}
         try:
             out.update(_preview_info(p))
         except Exception:
