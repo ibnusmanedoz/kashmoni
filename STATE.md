@@ -12,6 +12,15 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-21 (2): **Helper 1.6.2 — table text now comes out row by row.** `_docx_html` rewritten:
+  walks `word/document.xml` as blocks (`<w:tbl>` | `<w:p>`), renders Word tables as real HTML
+  `<table>` (no-LibreOffice fallback path) and returns their text as `a | b | c` rows (merged cells
+  appear once). New `_structured_office_text(p, kind)` (docx/xlsx/pptx/ods/odp/rtf) used in
+  `build_preview` after a successful LibreOffice conversion: page images still from the PDF, but
+  `text`, `info.text` and `doc.txt` (Copy button) now come from the file itself — pdftotext was
+  giving table cells column by column. `_xlsx_html` text gets a `Sheet N` label line.
+  Verified on doc-preview-test: tables-demo.docx / stock.xlsx / sheet.ods / deck.pptx / deck.odp
+  (force preview), `_docx_html` fallback shows 3 `<table>`, 15 `<tr>`. Helper restarted (1.6.2 live).
 - 2026-12-21: **Document previews get a real full-screen viewer on the phone.** Build 54
   (commit 6166d2f, CI 50820333814 green, release build-54, APK 503334 bytes) + helper 1.6.1
   (deployed to ~/kashmoni, restarted). MainActivity: WebView overlay `viewerView` +

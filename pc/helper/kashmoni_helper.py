@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
@@ -520,12 +520,34 @@ def _md_to_html(text):
 
 
 def _docx_html(p: Path):
+    """Word file -> HTML + text. Tables become real HTML tables and their text
+    comes out row by row ('a | b | c'), the same way spreadsheets and CSV do."""
     with zipfile.ZipFile(p) as z:
         xml = z.read("word/document.xml").decode("utf-8", "replace")
     body, text = [], []
-    for para in re.split(r"</w:p>", xml):
-        style = re.search(r'w:val="(Heading\d|Title)"', para)
-        raw = "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", para, re.S))
+    for tok in re.findall(r"<w:tbl>.*?</w:tbl>|<w:p\b[^>]*/>|<w:p\b.*?</w:p>", xml, re.S):
+        if tok.startswith("<w:tbl>"):
+            rows_html, rows_txt = [], []
+            for tr in re.findall(r"<w:tr\b.*?</w:tr>", tok, re.S):
+                cells = []
+                for tc in re.findall(r"<w:tc\b.*?</w:tc>", tr, re.S):
+                    parts = []
+                    for cp in re.split(r"</w:p>", tc):
+                        raw = "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", cp, re.S))
+                        raw = re.sub(r"<w:tab[^>]*/>", " ", raw)
+                        line = _unesc(re.sub(r"<[^>]+>", "", raw)).strip()
+                        if line:
+                            parts.append(line)
+                    cells.append(" ".join(parts))
+                if any(cells):
+                    rows_html.append("<tr>" + "".join("<td>" + _esc(c) + "</td>" for c in cells) + "</tr>")
+                    rows_txt.append(" | ".join(cells))
+            if rows_html:
+                body.append("<div class='wrap'><table>" + "".join(rows_html) + "</table></div>")
+                text.extend(rows_txt)
+            continue
+        style = re.search(r'w:val="(Heading\d|Title)"', tok)
+        raw = "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", tok, re.S))
         raw = re.sub(r"<[^>]+>", "", raw)
         line = _unesc(raw).strip()
         if not line:
@@ -556,6 +578,7 @@ def _xlsx_html(p: Path):
             if not rows:
                 continue
             body.append(f"<h3>Sheet {idx}</h3><div class='wrap'><table>")
+            text.append(f"Sheet {idx}")
             for r_i, row in enumerate(rows[:300]):
                 cells = []
                 for cm in re.finditer(r"<c\s([^>]*?)(?:/>|>(.*?)</c>)", row, re.S):
@@ -701,6 +724,27 @@ def _odp_html(p: Path):
         lines.append(f"Slide {i}\n" + "\n".join(texts))
     return "".join(parts), "\n\n".join(lines)
 
+
+
+def _structured_office_text(p: Path, kind: str) -> str:
+    """Text of an Office file taken from the file itself, so tables come out row by row.
+    Empty string when the file cannot be read this way."""
+    try:
+        if kind == "docx":
+            return _docx_html(p)[1]
+        if kind == "xlsx":
+            return _xlsx_html(p)[1]
+        if kind == "pptx":
+            return _pptx_html(p)[1]
+        if kind == "ods":
+            return _ods_html(p)[1]
+        if kind == "odp":
+            return _odp_html(p)[1]
+        if kind == "rtf":
+            return _rtf_text(_read_text(p))
+    except Exception:
+        return ""
+    return ""
 
 
 # ---- Office files -> PDF pages (LibreOffice on this machine, or inside proot-distro on the phone)
@@ -931,6 +975,16 @@ def build_preview(p: Path, force=False) -> dict:
         ok, why = _lo_convert(p, conv)
         if ok:
             body, text, note, full_txt, total_pages = _pdf_pages(conv, out)
+            # page images come from LibreOffice, but the text (Extracted text + Copy button)
+            # is read from the file itself: pdftotext gives table cells column by column
+            st = _structured_office_text(p, kind)
+            if st.strip():
+                text = st
+                try:
+                    (out / "doc.txt").write_text(st, encoding="utf-8")
+                    full_txt = True
+                except Exception:
+                    pass
         else:
             body, text, note = _office_text(p, kind, out)
             if why == LO_MISSING:
