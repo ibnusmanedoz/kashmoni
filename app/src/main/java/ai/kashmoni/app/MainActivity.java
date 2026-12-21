@@ -760,12 +760,6 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(true);
         viewerView.setBackgroundColor(Color.BLACK);
         viewerView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        viewerView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                return rendererGone(view, detail);
-            }
-        });
         // Lets the preview page's "Open in another app" button ask the app (it calls KMViewer.openOriginal()).
         viewerView.addJavascriptInterface(new ViewerBridge(), "KMViewer");
         // Only the helper on this phone serves preview pages; nothing else may load in here.
@@ -786,6 +780,11 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
                 if (req != null && !req.isForMainFrame()) return;
                 toast("Could not open the preview" + (err == null || err.getDescription() == null ? "" : " (" + err.getDescription() + ")"));
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                return rendererGone(view, detail);
             }
         });
     }
