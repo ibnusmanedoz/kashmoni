@@ -12,6 +12,7 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: (see `git log --oneline -3`)
 
 Recent changes (newest first)
+- 2026-12-21 (4): Preview pages now carry `PREVIEW_FMT` (2) in `info.json`; `build_preview` rebuilds a cached preview when the stamp is missing or old, so previews made before helper 1.7.0 pick up the edit buttons (verified: 9 sample docs rebuilt once, `cached: true` on the second open, `test_edit.py` ALL OK). Commits d159726 (1.7.0 edit layer) + 178999a (fmt stamp).
 - 2026-12-21 (3): **Helper 1.7.0 — edit layer on the preview page.** ✏️ Edit the text (md/txt/code/json/html/csv),
   Find & replace inside docx/xlsx/pptx/odt/ods/odp/rtf/text, Save a PDF copy (LibreOffice), Make a
   duplicate, Rename, Delete — all from the preview HTML via POST `/preview-edit` → `preview_edit`
