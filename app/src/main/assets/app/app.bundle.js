@@ -1844,6 +1844,10 @@ ${lines.join("\n").slice(0, 6e4)}`;
       trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
       if (json.length > 24e6) {
         trace("save state SKIPPED, too big");
+        if (!native.warnedTooBig) {
+          native.warnedTooBig = true;
+          native.toast("History is too big to save. New chats are not being kept.");
+        }
         return;
       }
       bridge().saveState(json);
@@ -2391,6 +2395,113 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     }
     return { chats: changed ? out : obj, changed };
   }
+  var SAVE_MAX = 8e6;
+  var cutNote = (n) => ` …[${n} more characters not kept in saved history]`;
+  function cutJsonStrings(v, keep) {
+    if (typeof v === "string") return v.length > keep ? v.slice(0, keep) + cutNote(v.length - keep) : v;
+    if (Array.isArray(v)) return v.map((x) => cutJsonStrings(x, keep));
+    if (v && typeof v === "object") {
+      const o = {};
+      for (const k of Object.keys(v)) o[k] = cutJsonStrings(v[k], keep);
+      return o;
+    }
+    return v;
+  }
+  function cutArgs(args, keep) {
+    if (typeof args !== "string" || args.length <= keep) return args;
+    try {
+      return JSON.stringify(cutJsonStrings(JSON.parse(args), keep));
+    } catch {
+      return JSON.stringify({ note: "arguments not kept in saved history" });
+    }
+  }
+  function cutMessage(m, toolKeep, textKeep) {
+    let out = m, changed = false;
+    if (typeof m.content === "string") {
+      const keep = m.role === "tool" ? toolKeep : textKeep;
+      if (keep && m.content.length > keep) {
+        out = { ...out, content: m.content.slice(0, keep) + cutNote(m.content.length - keep) };
+        changed = true;
+      }
+    } else if (Array.isArray(m.content) && textKeep) {
+      const parts = m.content.map((p) => p && typeof p.text === "string" && p.text.length > textKeep ? { ...p, text: p.text.slice(0, textKeep) + cutNote(p.text.length - textKeep) } : p);
+      if (parts.some((p, i) => p !== m.content[i])) {
+        out = { ...out, content: parts };
+        changed = true;
+      }
+    }
+    if (toolKeep && Array.isArray(m.tool_calls)) {
+      const calls = m.tool_calls.map((c) => c && c.function && typeof c.function.arguments === "string" ? { ...c, function: { ...c.function, arguments: cutArgs(c.function.arguments, toolKeep) } } : c);
+      if (calls.some((c, i) => c !== m.tool_calls[i])) {
+        out = { ...out, tool_calls: calls };
+        changed = true;
+      }
+    }
+    if (toolKeep && typeof m.reasoning === "string" && m.reasoning.length > toolKeep) {
+      out = { ...out, reasoning: m.reasoning.slice(0, toolKeep) + cutNote(m.reasoning.length - toolKeep) };
+      changed = true;
+    }
+    return changed ? out : m;
+  }
+  function fitChats(obj, target = SAVE_MAX) {
+    if (!obj || typeof obj !== "object") return obj;
+    const ids = Object.keys(obj);
+    if (!ids.length) return obj;
+    const first = JSON.stringify(obj).length;
+    if (first <= target) return obj;
+    let cur = obj;
+    const notes = [];
+    const stamp = (c) => c && (c.updated || c.created) || 0;
+    const newest = ids.slice().sort((a, b) => stamp(obj[b]) - stamp(obj[a]));
+    const step = (label, toolKeep, textKeep, keepMsgs, protect) => {
+      const out = {};
+      for (const id of ids) {
+        const c = cur[id];
+        if (!c || !Array.isArray(c.messages)) {
+          out[id] = c;
+          continue;
+        }
+        let msgs = c.messages;
+        if (keepMsgs && !protect.includes(id) && msgs.length > keepMsgs) msgs = msgs.slice(-keepMsgs);
+        const tk = protect.includes(id) ? 0 : textKeep;
+        let any = msgs !== c.messages;
+        const cut2 = msgs.map((m) => {
+          const r = cutMessage(m, toolKeep, tk);
+          if (r !== m) any = true;
+          return r;
+        });
+        let nc = any ? { ...c, messages: cut2 } : c;
+        if (typeof nc.summary === "string" && nc.summary.length > 16e3) {
+          nc = { ...nc, summary: nc.summary.slice(0, 16e3) + cutNote(nc.summary.length - 16e3) };
+        }
+        out[id] = nc;
+      }
+      cur = out;
+      notes.push(label);
+      return JSON.stringify(cur).length;
+    };
+    let n = step("tool data > 8000", 8e3, 0, 0, newest);
+    if (n > target) n = step("tool data > 1500", 1500, 0, 0, newest);
+    if (n > target) n = step("old chats 80 msgs", 1500, 2e4, 80, newest.slice(0, 3));
+    if (n > target) n = step("old chats 40 msgs", 1e3, 8e3, 40, newest.slice(0, 2));
+    if (n > target) n = step("old chats 20 msgs", 600, 3e3, 20, newest.slice(0, 1));
+    if (n > target) n = step("old chats 8 msgs", 400, 1200, 8, newest.slice(0, 1));
+    if (n > target) {
+      for (const id of newest.slice().reverse()) {
+        if (n <= target) break;
+        const c = cur[id];
+        if (!c || !Array.isArray(c.messages) || !c.messages.length) continue;
+        cur = { ...cur, [id]: { ...c, messages: [] } };
+        n = JSON.stringify(cur).length;
+      }
+      notes.push("oldest chats emptied");
+    }
+    try {
+      if (typeof kmtrace === "function") kmtrace("saved state slimmed", first, "->", n, notes.join(" | "));
+    } catch {
+    }
+    return cur;
+  }
   var saveTimer = null;
   var saveDirty = false;
   var saveSince = 0;
@@ -2405,11 +2516,41 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     const wait = Math.max(0, Math.min(250, 5e3 - (Date.now() - saveSince)));
     saveTimer = setTimeout(saveNow, wait);
   }
+  function slimLiveChats() {
+    let probe = 0;
+    try {
+      probe = JSON.stringify(chats).length;
+    } catch {
+      return;
+    }
+    if (probe <= SAVE_MAX) return;
+    const fitted = fitChats(slimChats(chats).chats);
+    const stamp = (id) => {
+      const c = chats[id];
+      return c && (c.updated || c.created) || 0;
+    };
+    const ids = Object.keys(chats).sort((a, b) => stamp(b) - stamp(a)).slice(3);
+    let n = 0;
+    for (const id of ids) {
+      if (id === current) continue;
+      const c = chats[id], f = fitted[id];
+      if (!c || !f || !Array.isArray(c.messages) || !Array.isArray(f.messages) || f.messages.length === 0) continue;
+      if (f.messages.length < c.messages.length || f.messages.some((m, i) => m !== c.messages[i])) {
+        chats[id] = { ...c, messages: f.messages };
+        n++;
+      }
+    }
+    try {
+      if (typeof kmtrace === "function") kmtrace("live state trimmed", probe, "old chats", n);
+    } catch {
+    }
+  }
   function saveNow() {
     saveDirty = false;
     saveSince = 0;
+    slimLiveChats();
     if (typeof saveAll === "function") saveAll();
-    else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
+    else chrome.storage.local.set({ km_chats: fitChats(slimChats(chats).chats), km_current: current });
   }
   function flushChats() {
     if (!saveDirty) return;
@@ -2447,7 +2588,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     if (document.hidden) flushChats();
   });
   function saveAll() {
-    native.saveState({ km_settings: settings, km_chats: slimChats(chats).chats, km_current: current });
+    native.saveState({ km_settings: settings, km_chats: fitChats(slimChats(chats).chats), km_current: current });
   }
   function chat() {
     if (!current || !chats[current]) {

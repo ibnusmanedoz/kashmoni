@@ -178,7 +178,11 @@ export const native = {
     const json = JSON.stringify(obj);
     trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
     // A state this big can't be handed to Java without running out of memory - skip it and say so.
-    if (json.length > 24000000) { trace("save state SKIPPED, too big"); return; }
+    if (json.length > 24000000) {
+      trace("save state SKIPPED, too big");
+      if (!native.warnedTooBig) { native.warnedTooBig = true; native.toast("History is too big to save. New chats are not being kept."); }
+      return;
+    }
     bridge().saveState(json);
   },
   toast(msg) { try { bridge().toast(String(msg)); } catch { /* ignore */ } },

@@ -183,6 +183,110 @@ function slimChats(obj) {
   return { chats: changed ? out : obj, changed };
 }
 
+// ---------------------------------------------------------------- fitting the saved state under the size limit
+// The whole state is written as one JSON string on every save. On the phone the bridge refuses
+// anything over 24 M chars (a string that big runs the app out of memory) and the save used to be
+// skipped - so once the history passed that size nothing was written any more and only older
+// chats came back after a restart (12-22: 37 M chars, every save "SKIPPED, too big").
+// fitChats() cuts the SAVED COPY down step by step until it fits: first tool output and tool
+// arguments (file contents, command output), then the older chats keep fewer messages and shorter
+// text. The live chats in memory are never touched, so the open chat keeps everything.
+// Returns obj itself when it already fits.
+const SAVE_MAX = 8000000;   // chars of saved chats we aim for (the phone cap is 24 M)
+const cutNote = (n) => ` …[${n} more characters not kept in saved history]`;
+
+/** Shorten long strings inside a JSON value; stays valid JSON. */
+function cutJsonStrings(v, keep) {
+  if (typeof v === "string") return v.length > keep ? v.slice(0, keep) + cutNote(v.length - keep) : v;
+  if (Array.isArray(v)) return v.map((x) => cutJsonStrings(x, keep));
+  if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v)) o[k] = cutJsonStrings(v[k], keep); return o; }
+  return v;
+}
+
+/** Tool-call arguments are sent back to the API from history, so they must stay valid JSON. */
+function cutArgs(args, keep) {
+  if (typeof args !== "string" || args.length <= keep) return args;
+  try { return JSON.stringify(cutJsonStrings(JSON.parse(args), keep)); }
+  catch { return JSON.stringify({ note: "arguments not kept in saved history" }); }
+}
+
+/**
+ * Copy-on-write cut of one message. toolKeep limits tool output and tool-call arguments in every
+ * chat; textKeep (0 = leave alone) limits user text, replies and thinking.
+ */
+function cutMessage(m, toolKeep, textKeep) {
+  let out = m, changed = false;
+  if (typeof m.content === "string") {
+    const keep = m.role === "tool" ? toolKeep : textKeep;
+    if (keep && m.content.length > keep) { out = { ...out, content: m.content.slice(0, keep) + cutNote(m.content.length - keep) }; changed = true; }
+  } else if (Array.isArray(m.content) && textKeep) {
+    const parts = m.content.map((p) => (p && typeof p.text === "string" && p.text.length > textKeep)
+      ? { ...p, text: p.text.slice(0, textKeep) + cutNote(p.text.length - textKeep) } : p);
+    if (parts.some((p, i) => p !== m.content[i])) { out = { ...out, content: parts }; changed = true; }
+  }
+  if (toolKeep && Array.isArray(m.tool_calls)) {
+    const calls = m.tool_calls.map((c) => (c && c.function && typeof c.function.arguments === "string")
+      ? { ...c, function: { ...c.function, arguments: cutArgs(c.function.arguments, toolKeep) } } : c);
+    if (calls.some((c, i) => c !== m.tool_calls[i])) { out = { ...out, tool_calls: calls }; changed = true; }
+  }
+  if (toolKeep && typeof m.reasoning === "string" && m.reasoning.length > toolKeep) {
+    out = { ...out, reasoning: m.reasoning.slice(0, toolKeep) + cutNote(m.reasoning.length - toolKeep) }; changed = true;
+  }
+  return changed ? out : m;
+}
+
+function fitChats(obj, target = SAVE_MAX) {
+  if (!obj || typeof obj !== "object") return obj;
+  const ids = Object.keys(obj);
+  if (!ids.length) return obj;
+  const first = JSON.stringify(obj).length;
+  if (first <= target) return obj;
+  let cur = obj;
+  const notes = [];
+  const stamp = (c) => (c && (c.updated || c.created)) || 0;
+  const newest = ids.slice().sort((a, b) => stamp(obj[b]) - stamp(obj[a]));
+  // protect: ids whose plain text (user messages, replies) is never shortened.
+  const step = (label, toolKeep, textKeep, keepMsgs, protect) => {
+    const out = {};
+    for (const id of ids) {
+      const c = cur[id];
+      if (!c || !Array.isArray(c.messages)) { out[id] = c; continue; }
+      let msgs = c.messages;
+      if (keepMsgs && !protect.includes(id) && msgs.length > keepMsgs) msgs = msgs.slice(-keepMsgs);
+      const tk = protect.includes(id) ? 0 : textKeep;
+      let any = msgs !== c.messages;
+      const cut = msgs.map((m) => { const r = cutMessage(m, toolKeep, tk); if (r !== m) any = true; return r; });
+      let nc = any ? { ...c, messages: cut } : c;
+      if (typeof nc.summary === "string" && nc.summary.length > 16000) {
+        nc = { ...nc, summary: nc.summary.slice(0, 16000) + cutNote(nc.summary.length - 16000) };
+      }
+      out[id] = nc;
+    }
+    cur = out;
+    notes.push(label);
+    return JSON.stringify(cur).length;
+  };
+  let n = step("tool data > 8000", 8000, 0, 0, newest);
+  if (n > target) n = step("tool data > 1500", 1500, 0, 0, newest);
+  if (n > target) n = step("old chats 80 msgs", 1500, 20000, 80, newest.slice(0, 3));
+  if (n > target) n = step("old chats 40 msgs", 1000, 8000, 40, newest.slice(0, 2));
+  if (n > target) n = step("old chats 20 msgs", 600, 3000, 20, newest.slice(0, 1));
+  if (n > target) n = step("old chats 8 msgs", 400, 1200, 8, newest.slice(0, 1));
+  if (n > target) {
+    // Last resort: empty the oldest chats (their titles stay in the list) until it fits.
+    for (const id of newest.slice().reverse()) {
+      if (n <= target) break;
+      const c = cur[id];
+      if (!c || !Array.isArray(c.messages) || !c.messages.length) continue;
+      cur = { ...cur, [id]: { ...c, messages: [] } };
+      n = JSON.stringify(cur).length;
+    }
+    notes.push("oldest chats emptied");
+  }
+  try { if (typeof kmtrace === "function") kmtrace("saved state slimmed", first, "->", n, notes.join(" | ")); } catch { /* ignore */ }
+  return cur;
+}
+
 let saveTimer = null;
 let saveDirty = false;   // a change is waiting for its save
 let saveSince = 0;       // when the oldest unsaved change arrived
@@ -198,11 +302,34 @@ function saveChats() {
   // The saved copy is slimmed; the live chats keep their pictures.
   saveTimer = setTimeout(saveNow, wait);
 }
+// When the LIVE state is over the save target, shrink the old chats for good (never the newest
+// three and never the open one). They would only be cut on the way out anyway, and holding 37 MB
+// in memory made every save slow (12-22: 37 M chars, 2-3 s per save on the phone).
+function slimLiveChats() {
+  let probe = 0;
+  try { probe = JSON.stringify(chats).length; } catch { return; }
+  if (probe <= SAVE_MAX) return;
+  const fitted = fitChats(slimChats(chats).chats);
+  const stamp = (id) => { const c = chats[id]; return (c && (c.updated || c.created)) || 0; };
+  const ids = Object.keys(chats).sort((a, b) => stamp(b) - stamp(a)).slice(3);
+  let n = 0;
+  for (const id of ids) {
+    if (id === current) continue;
+    const c = chats[id], f = fitted[id];
+    if (!c || !f || !Array.isArray(c.messages) || !Array.isArray(f.messages) || f.messages.length === 0) continue;
+    if (f.messages.length < c.messages.length || f.messages.some((m, i) => m !== c.messages[i])) {
+      chats[id] = { ...c, messages: f.messages };
+      n++;
+    }
+  }
+  try { if (typeof kmtrace === "function") kmtrace("live state trimmed", probe, "old chats", n); } catch { /* ignore */ }
+}
 function saveNow() {
   saveDirty = false;
   saveSince = 0;
+  slimLiveChats();
   if (typeof saveAll === "function") saveAll();
-  else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
+  else chrome.storage.local.set({ km_chats: fitChats(slimChats(chats).chats), km_current: current });
 }
 // Save straight away when the panel/app is closed, hidden or paused, so the last change is never lost.
 function flushChats() {
