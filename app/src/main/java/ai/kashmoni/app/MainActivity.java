@@ -488,6 +488,36 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    // ------------------------------------------------------------------ live voice call
+    private static volatile String liveKey = "", liveModel = "", liveInstr = "", liveVoiceName = "";
+    private static volatile boolean livePending = false;
+    private static volatile boolean taskRunning = false;
+
+    private static void liveEvent(JSONObject o) {
+        WebView w = chatView;
+        if (w == null) return;
+        String js = "window.KMNative && KMNative.live && KMNative.live(" + JSONObject.quote(o.toString()) + ")";
+        w.post(() -> { try { w.evaluateJavascript(js, null); } catch (Throwable ignored) { } });
+    }
+
+    private static void liveError(String text) {
+        try { liveEvent(new JSONObject().put("type", "error").put("text", text)); } catch (Exception ignored) { }
+    }
+
+    /** Start the call (permission already checked). Runs on the UI thread. */
+    private void liveStartNow() {
+        Context c = appCtx != null ? appCtx : getApplicationContext();
+        KeepAliveService.start(c);
+        try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) { }
+        LiveVoice.start(c, liveKey, liveModel, liveInstr, liveVoiceName, MainActivity::liveEvent);
+    }
+
+    private void liveStopNow() {
+        LiveVoice.stopCurrent();
+        try { getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) { }
+        if (!taskRunning) KeepAliveService.stop(this);
+    }
+
     private String joined(String partial) {
         String base = voiceText.toString().trim();
         if (partial == null || partial.trim().isEmpty()) return base;
@@ -570,7 +600,14 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != MIC_PERMISSION) return;
-        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) startVoiceNow();
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (livePending) {
+            livePending = false;
+            if (granted) liveStartNow();
+            else liveError("Microphone permission denied - allow it in Android settings > Apps > Kash Moni AI");
+            return;
+        }
+        if (granted) startVoiceNow();
         else voiceEvent("error", "Microphone permission denied - allow it in Android settings > Apps > Kash Moni AI");
     }
 
@@ -1277,8 +1314,9 @@ public class MainActivity extends Activity {
         /** A task started/finished: keep the app alive in the background while it runs. */
         @JavascriptInterface
         public void taskBusy(boolean busy) {
+            taskRunning = busy;
             if (busy) KeepAliveService.start(MainActivity.this);
-            else KeepAliveService.stop(MainActivity.this);
+            else if (!LiveVoice.isRunning()) KeepAliveService.stop(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -1287,6 +1325,35 @@ public class MainActivity extends Activity {
                 return (int) getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
             } catch (Exception e) { return 0; }
         }
+
+        // ---- full-duplex voice call (OpenRouter realtime) ----
+        @JavascriptInterface
+        public void liveStart(String key, String model, String instructions, String voice) {
+            liveKey = key == null ? "" : key;
+            liveModel = model == null ? "" : model;
+            liveInstr = instructions == null ? "" : instructions;
+            liveVoiceName = voice == null ? "" : voice;
+            ui.post(() -> {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    livePending = true;
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION);
+                    return;
+                }
+                liveStartNow();
+            });
+        }
+
+        @JavascriptInterface
+        public void liveStop() { ui.post(() -> { livePending = false; liveStopNow(); }); }
+
+        @JavascriptInterface
+        public void liveMute(boolean muted) { LiveVoice.setMuted(muted); }
+
+        @JavascriptInterface
+        public void liveCommit() { LiveVoice.commitInput(); }
+
+        @JavascriptInterface
+        public boolean liveActive() { return LiveVoice.isRunning(); }
 
         /** In-app voice typing: words stream to KMNative.voice() as you speak. */
         @JavascriptInterface

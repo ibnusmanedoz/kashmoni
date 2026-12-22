@@ -18,6 +18,7 @@ let seq = 0;
 
 const streams = new Map();
 let voiceHandler = null;
+let liveHandler = null;
 
 window.KMNative = {
   voice(json) {
@@ -25,6 +26,14 @@ window.KMNative = {
     try { e = JSON.parse(json); } catch { return; }
     if (voiceHandler) voiceHandler(e);
     if (e.type === "final" || e.type === "error") voiceHandler = null;
+  },
+  // full-duplex voice call events from LiveVoice.java (state / transcript / error / closed ...)
+  live(json) {
+    let e = {};
+    try { e = JSON.parse(json); } catch { return; }
+    const fn = liveHandler;
+    if (fn) fn(e);
+    if (e.type === "closed" || e.type === "error") liveHandler = null;
   },
   chunk(id, text) {
     const fn = streams.get(id);
@@ -152,6 +161,14 @@ export const native = {
   },
   voiceStart(onEvent) { voiceHandler = onEvent; try { bridge().voiceStart(); } catch (e) { onEvent({ type: "error", text: "unavailable" }); } },
   voiceStop() { try { bridge().voiceStop(); } catch { /* ignore */ } },
+  // live call: native LiveVoice.java keeps the WebSocket and the audio in Java; events come back via KMNative.live
+  voiceCallStart(opts, onEvent) {
+    liveHandler = onEvent || (() => {});
+    try { bridge().liveStart(String(opts.key || ""), String(opts.model || ""), String(opts.instructions || ""), String(opts.voice || "")); }
+    catch (e) { liveHandler = null; if (onEvent) onEvent({ type: "error", text: "Live call needs a newer app build" }); }
+  },
+  voiceCallStop() { try { bridge().liveStop(); } catch { /* ignore */ } },
+  voiceCallMute(m) { try { bridge().liveMute(!!m); } catch { /* ignore */ } },
   speak(text) { try { bridge().speak(String(text)); } catch { /* ignore */ } },
   stopSpeaking() { try { bridge().stopSpeaking(); } catch { /* ignore */ } },
   stateLoadFailed: false,   // the saved history could not be read: it must not be overwritten

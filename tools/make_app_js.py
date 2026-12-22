@@ -36,6 +36,8 @@ const PLATFORM = {
   stopSpeaking: () => native.stopSpeaking(),
   // in-app voice typing (Android SpeechRecognizer, live words, no Google popup)
   voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
+  // full-duplex voice call (LiveVoice.java): realtime model over WebSocket, audio stays in Java
+  voiceCall: { start: (o, onEvent) => native.voiceCallStart(o, onEvent), stop: () => native.voiceCallStop(), mute: (m) => native.voiceCallMute(m) },
   screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
 };
 // Called from Java when the app goes to the background: write a pending change right now.
