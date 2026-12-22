@@ -530,6 +530,7 @@ table.usage { width: 100%; margin-bottom: 12px; font-size: 12.5px; border: 1px s
 .drawer .h-item.active { background: var(--surface-3); }
 .drawer .h-item button svg.i { width: 15px; height: 15px; }
 .h-empty { color: var(--subtle); font-size: 13px; padding: 16px 10px; }
+.h-empty .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
 .drawer-all { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); padding: 10px 16px 14px; border-top: 1px solid var(--border); }
 
 /* wide screens: keep the sidebar open next to the chat, like a desktop app */

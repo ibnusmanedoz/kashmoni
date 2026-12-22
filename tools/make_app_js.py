@@ -38,17 +38,20 @@ const PLATFORM = {
   voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
   screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
 };
+// Called from Java when the app goes to the background: write a pending change right now.
+window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
 
 ''' + s[end:]
 rep('''async function load() {
   const s = await chrome.storage.local.get(["km_settings", "km_chats", "km_current"]);''', '''async function load() {
   const s = native.loadState();''')
-rep('''  saveTimer = setTimeout(() => chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current }), 250);''', '''  saveTimer = setTimeout(saveAll, 250);''')
 rep('''function chat() {''', '''function saveAll() {
   native.saveState({ km_settings: settings, km_chats: slimChats(chats).chats, km_current: current });
 }
 function chat() {''')
 rep('''async function saveStore() { await chrome.storage.local.set({ km_settings: settings }); }''', '''async function saveStore() { saveAll(); }''')
+# cost logging to the PC helper: plain fetch() is blocked by CORS on the phone (file:// origin)
+rep(r'''    fetch(helperUrl.replace(/\/$/, "") + "/usage", {''', r'''    native.http(helperUrl.replace(/\/$/, "") + "/usage", {''')
 rep('''    const r = await fetch(settings.helperUrl.replace(/\\/$/, "") + "/info", {
       method: "POST", headers: { "X-KashMoni-Token": settings.helperToken, "Content-Type": "application/json" }, body: "{}",
       signal: AbortSignal.timeout(2500),

@@ -1792,17 +1792,47 @@ ${lines.join("\n").slice(0, 6e4)}`;
       } catch {
       }
     },
+    stateLoadFailed: false,
+    // the saved history could not be read: it must not be overwritten
     loadState() {
+      let raw = "";
       try {
-        return JSON.parse(bridge().loadState() || "{}");
-      } catch {
+        raw = bridge().loadState() || "{}";
+        const o = JSON.parse(raw);
+        try {
+          if (typeof kmtrace === "function") kmtrace("load state", raw.length, "chars,", Object.keys(o.km_chats || {}).length, "chats, current", o.km_current ? "set" : "none,", "projects", ((o.km_settings || {}).projects || []).length);
+        } catch {
+        }
+        return o;
+      } catch (e) {
+        native.stateLoadFailed = true;
+        try {
+          if (typeof kmtrace === "function") kmtrace("LOAD STATE FAILED", raw.length, "chars:", String(e && e.message || e));
+        } catch {
+        }
+        try {
+          const b = bridge();
+          if (b.keepBrokenState) b.keepBrokenState();
+        } catch {
+        }
+        try {
+          native.toast("Your saved history could not be read. Nothing new is saved until you reopen the app.");
+        } catch {
+        }
         return {};
       }
     },
     saveState(obj) {
+      if (native.stateLoadFailed) {
+        try {
+          if (typeof kmtrace === "function") kmtrace("save state SKIPPED, load failed");
+        } catch {
+        }
+        return;
+      }
       const json = JSON.stringify(obj);
       try {
-        if (typeof kmtrace === "function") kmtrace("save state", json.length);
+        if (typeof kmtrace === "function") kmtrace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", obj.km_current ? "set" : "none");
       } catch {
       }
       if (json.length > 24e6) {
@@ -2173,6 +2203,12 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       return r.dataUrl;
     }
   };
+  window.KMFlush = () => {
+    try {
+      flushChats();
+    } catch {
+    }
+  };
   var $ = (id) => document.getElementById(id);
   var ICON = {
     edit: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
@@ -2352,19 +2388,26 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     return { chats: changed ? out : obj, changed };
   }
   var saveTimer = null;
+  var saveDirty = false;
   function refreshSidebar() {
     if (isDocked() || !$("view-history").classList.contains("hidden")) renderHistory();
   }
   function saveChats() {
     refreshSidebar();
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveAll, 250);
+    saveDirty = true;
+    saveTimer = setTimeout(saveNow, 250);
+  }
+  function saveNow() {
+    saveDirty = false;
+    if (typeof saveAll === "function") saveAll();
+    else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
   }
   function flushChats() {
+    if (!saveDirty) return;
     clearTimeout(saveTimer);
     try {
-      if (typeof saveAll === "function") saveAll();
-      else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
+      saveNow();
     } catch {
     }
   }
@@ -3448,7 +3491,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
         v = chrome.runtime.getManifest && chrome.runtime.getManifest().version || "";
       } catch (e) {
       }
-      fetch(helperUrl.replace(/\/$/, "") + "/usage", {
+      native.http(helperUrl.replace(/\/$/, "") + "/usage", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-KashMoni-Token": helperToken },
         body: JSON.stringify({ v, model: model || "", in: inTok, out: outTok, cached: cachedTok, cost: amount }),
@@ -4215,7 +4258,8 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       <button data-del="${c.id}" title="Delete">${ICON.trash}</button>
     </div>`;
     }
-    $("history-list").innerHTML = html || `<div class="h-empty">${q ? "No chats match your search." : "No chats yet. Start one below."}</div>`;
+    const notHere = !html && !q && Object.keys(chats).length;
+    $("history-list").innerHTML = html || `<div class="h-empty">${q ? "No chats match your search." : notHere ? `No chats in ${escapeHtml(projName(settings.activeProject) || "this project")}. <button type="button" class="linkish" data-show-all="1">Show all chats</button>` : "No chats yet. Start one below."}</div>`;
   }
   function renderVoiceMenu() {
     const cur = settings.readerVoice || DEFAULTS.readerVoice;
@@ -5201,6 +5245,12 @@ Fix the code and call create_3d_model again.`;
     };
     $("history-search").oninput = renderHistory;
     $("history-list").onclick = (e) => {
+      if (e.target.closest("[data-show-all]")) {
+        const cb = $("history-all");
+        if (cb) cb.checked = true;
+        renderHistory();
+        return;
+      }
       const del = e.target.closest("[data-del]");
       if (del) {
         if (running && del.dataset.del === runChatId) {

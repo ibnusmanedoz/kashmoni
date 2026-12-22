@@ -29,6 +29,8 @@ const PLATFORM = {
   voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
   screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
 };
+// Called from Java when the app goes to the background: write a pending change right now.
+window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
 
 const $ = (id) => document.getElementById(id);
 // Line icons (inline SVG, inherit the text colour)
@@ -203,15 +205,26 @@ function slimChats(obj) {
 }
 
 let saveTimer = null;
+let saveDirty = false;   // a change is waiting for its save
 function refreshSidebar() { if (isDocked() || !$("view-history").classList.contains("hidden")) renderHistory(); }
 function saveChats() {
   refreshSidebar();
   clearTimeout(saveTimer);
+  saveDirty = true;
   // The saved copy is slimmed; the live chats keep their pictures.
-  saveTimer = setTimeout(saveAll, 250);
+  saveTimer = setTimeout(saveNow, 250);
 }
-// Save straight away when the panel/app is closed or hidden, so the last change is never lost.
-function flushChats() { clearTimeout(saveTimer); try { if (typeof saveAll === "function") saveAll(); else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current }); } catch { /* closing */ } }
+function saveNow() {
+  saveDirty = false;
+  if (typeof saveAll === "function") saveAll();
+  else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
+}
+// Save straight away when the panel/app is closed, hidden or paused, so the last change is never lost.
+function flushChats() {
+  if (!saveDirty) return;          // nothing waiting: no need to write the whole state again
+  clearTimeout(saveTimer);
+  try { saveNow(); } catch { /* closing */ }
+}
 window.addEventListener("pagehide", flushChats);
 // Two copies can be open at once (side panel + a full screen tab). If this one is idle when
 // the other saves, take the other's version, so a stale copy never overwrites newer chats.
@@ -1115,7 +1128,7 @@ function logUsage(amount, model, inTok, outTok, cachedTok) {
     if (!helperUrl || !helperToken) return;
     let v = "";
     try { v = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || ""; } catch (e) {}
-    fetch(helperUrl.replace(/\/$/, "") + "/usage", {
+    native.http(helperUrl.replace(/\/$/, "") + "/usage", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-KashMoni-Token": helperToken },
       body: JSON.stringify({ v, model: model || "", in: inTok, out: outTok, cached: cachedTok, cost: amount }),
@@ -1719,7 +1732,9 @@ function renderHistory() {
       <button data-del="${c.id}" title="Delete">${ICON.trash}</button>
     </div>`;
   }
-  $("history-list").innerHTML = html || `<div class="h-empty">${q ? "No chats match your search." : "No chats yet. Start one below."}</div>`;
+  // Chats hidden by the project filter must never look like lost history.
+  const notHere = !html && !q && Object.keys(chats).length;
+  $("history-list").innerHTML = html || `<div class="h-empty">${q ? "No chats match your search." : notHere ? `No chats in ${escapeHtml(projName(settings.activeProject) || "this project")}. <button type="button" class="linkish" data-show-all="1">Show all chats</button>` : "No chats yet. Start one below."}</div>`;
 }
 
 // ------------------------------------------------------------------ voice menu (top bar)
@@ -2412,6 +2427,7 @@ function wire() {
   };
   $("history-search").oninput = renderHistory;
   $("history-list").onclick = (e) => {
+    if (e.target.closest("[data-show-all]")) { const cb = $("history-all"); if (cb) cb.checked = true; renderHistory(); return; }
     const del = e.target.closest("[data-del]");
     if (del) {
       if (running && del.dataset.del === runChatId) { setStatus("That chat is still working. Stop it first."); return; }

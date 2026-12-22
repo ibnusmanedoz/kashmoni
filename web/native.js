@@ -140,12 +140,28 @@ export const native = {
   voiceStop() { try { bridge().voiceStop(); } catch { /* ignore */ } },
   speak(text) { try { bridge().speak(String(text)); } catch { /* ignore */ } },
   stopSpeaking() { try { bridge().stopSpeaking(); } catch { /* ignore */ } },
+  stateLoadFailed: false,   // the saved history could not be read: it must not be overwritten
   loadState() {
-    try { return JSON.parse(bridge().loadState() || "{}"); } catch { return {}; }
+    let raw = "";
+    try {
+      raw = bridge().loadState() || "{}";
+      const o = JSON.parse(raw);
+      try { if (typeof kmtrace === "function") kmtrace("load state", raw.length, "chars,", Object.keys(o.km_chats || {}).length, "chats, current", o.km_current ? "set" : "none,", "projects", ((o.km_settings || {}).projects || []).length); } catch { /* ignore */ }
+      return o;
+    } catch (e) {
+      // Never let a bad read wipe the history: keep the file aside and save nothing this session.
+      native.stateLoadFailed = true;
+      try { if (typeof kmtrace === "function") kmtrace("LOAD STATE FAILED", raw.length, "chars:", String((e && e.message) || e)); } catch { /* ignore */ }
+      try { const b = bridge(); if (b.keepBrokenState) b.keepBrokenState(); } catch { /* older app build */ }
+      try { native.toast("Your saved history could not be read. Nothing new is saved until you reopen the app."); } catch { /* ignore */ }
+      return {};
+    }
   },
   saveState(obj) {
+    // After a failed read the chats in memory are not the saved ones - writing now would erase them.
+    if (native.stateLoadFailed) { try { if (typeof kmtrace === "function") kmtrace("save state SKIPPED, load failed"); } catch { /* ignore */ } return; }
     const json = JSON.stringify(obj);
-    try { if (typeof kmtrace === "function") kmtrace("save state", json.length); } catch { /* ignore */ }
+    try { if (typeof kmtrace === "function") kmtrace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", obj.km_current ? "set" : "none"); } catch { /* ignore */ }
     // A state this big can't be handed to Java without running out of memory - skip it and say so.
     if (json.length > 24000000) { try { if (typeof kmtrace === "function") kmtrace("save state SKIPPED, too big"); } catch { /* ignore */ } return; }
     bridge().saveState(json);

@@ -604,6 +604,9 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush(); // save logins right away
+        // Write a chat change that is still waiting on the JS debounce timer: the system may kill
+        // this process while we sit in the background, and that timer would never fire.
+        callJs("window.KMFlush && KMFlush()");
     }
 
     @Override
@@ -1152,14 +1155,31 @@ public class MainActivity extends Activity {
                             synchronized (saveLock) { savePending = null; saveRunning = false; }
                             return;
                         }
-                        //noinspection ResultOfMethodCallIgnored
-                        tmp.renameTo(new File(getFilesDir(), "state.json"));
+                        if (!tmp.renameTo(new File(getFilesDir(), "state.json"))) diag("SAVE STATE rename failed (" + data.length() + " chars)");
                     }
                 }, "km-save").start();
             } catch (Throwable t) {
                 synchronized (saveLock) { saveRunning = false; }
                 diag("SAVE STATE no thread: " + t);
             }
+        }
+
+        // The JS side could not read state.json: keep a copy before anything can overwrite it.
+        @JavascriptInterface
+        public void keepBrokenState() {
+            File f = new File(getFilesDir(), "state.json");
+            if (!f.exists()) return;
+            File b = new File(getFilesDir(), "state.broken.json");
+            try {
+                //noinspection ResultOfMethodCallIgnored
+                b.delete();
+                try (java.io.InputStream in = new FileInputStream(f); java.io.OutputStream out = new FileOutputStream(b)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                diag("LOAD STATE failed: kept a copy as state.broken.json (" + b.length() + " bytes)");
+            } catch (Throwable e) { diag("keepBrokenState failed: " + e); }
         }
 
         @JavascriptInterface
