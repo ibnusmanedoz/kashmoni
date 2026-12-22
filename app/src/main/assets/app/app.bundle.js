@@ -1610,7 +1610,6 @@ ${lines.join("\n").slice(0, 6e4)}`;
   var seq = 0;
   var streams = /* @__PURE__ */ new Map();
   var voiceHandler = null;
-  var liveHandler = null;
   window.KMNative = {
     voice(json) {
       let e = {};
@@ -1621,18 +1620,6 @@ ${lines.join("\n").slice(0, 6e4)}`;
       }
       if (voiceHandler) voiceHandler(e);
       if (e.type === "final" || e.type === "error") voiceHandler = null;
-    },
-    // full-duplex voice call events from LiveVoice.java (state / transcript / error / closed ...)
-    live(json) {
-      let e = {};
-      try {
-        e = JSON.parse(json);
-      } catch {
-        return;
-      }
-      const fn2 = liveHandler;
-      if (fn2) fn2(e);
-      if (e.type === "closed" || e.type === "error") liveHandler = null;
     },
     chunk(id, text) {
       const fn2 = streams.get(id);
@@ -1808,29 +1795,6 @@ ${lines.join("\n").slice(0, 6e4)}`;
     voiceStop() {
       try {
         bridge().voiceStop();
-      } catch {
-      }
-    },
-    // live call: native LiveVoice.java keeps the WebSocket and the audio in Java; events come back via KMNative.live
-    voiceCallStart(opts, onEvent) {
-      liveHandler = onEvent || (() => {
-      });
-      try {
-        bridge().liveStart(String(opts.key || ""), String(opts.model || ""), String(opts.instructions || ""), String(opts.voice || ""));
-      } catch (e) {
-        liveHandler = null;
-        if (onEvent) onEvent({ type: "error", text: "Live call needs a newer app build" });
-      }
-    },
-    voiceCallStop() {
-      try {
-        bridge().liveStop();
-      } catch {
-      }
-    },
-    voiceCallMute(m) {
-      try {
-        bridge().liveMute(!!m);
       } catch {
       }
     },
@@ -2241,8 +2205,6 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     stopSpeaking: () => native.stopSpeaking(),
     // in-app voice typing (Android SpeechRecognizer, live words, no Google popup)
     voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
-    // full-duplex voice call (LiveVoice.java): realtime model over WebSocket, audio stays in Java
-    voiceCall: { start: (o, onEvent) => native.voiceCallStart(o, onEvent), stop: () => native.voiceCallStop(), mute: (m) => native.voiceCallMute(m) },
     screenshot: async () => {
       const r = await native.browser("screenshot");
       if (r.error) throw new Error(r.error);
@@ -3801,244 +3763,6 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       if (!document.hidden) refreshCredit(false);
     });
   }
-  var CALL_MODELS = [
-    ["google/gemini-live-duplex-1", "Gemini Live Duplex"],
-    ["qwen/qwen-audio-3.1-realtime-flash", "Qwen Audio Realtime"],
-    ["openai/gpt-realtime-2.1", "GPT Realtime 2.1"],
-    ["x-ai/grok-voice", "Grok Voice"]
-  ];
-  var callOn = false;
-  var callMuted = false;
-  var callLines = [];
-  var callCur = null;
-  var callT0 = 0;
-  var callTick = null;
-  function callInstructions() {
-    const bits = [
-      "You are on a live voice call with the user. Everything you write is spoken aloud, so talk naturally and keep answers short: one to three sentences, no markdown, no lists, no emoji. If something needs length, give the short answer and offer to write it up in the chat.",
-      "You are running inside " + (PLATFORM.name === "android" ? "the Kash Moni Android app on their phone" : "Kash Moni on their computer") + ". You have no tools in a call, so say so clearly if a request needs one (looking something up, reading a file, using the browser) and suggest asking in the chat instead." + (PLATFORM.intro ? "\n\n" + String(PLATFORM.intro).slice(0, 900) : "")
-    ];
-    if (settings.customInstructions) bits.push("The user's standing instructions: " + settings.customInstructions);
-    try {
-      const msgs = (chats[current] && chats[current].messages ? chats[current].messages : []).slice(-4);
-      const t = msgs.map((m) => (m.role === "user" ? "User: " : "You: ") + String(typeof m.content === "string" ? m.content : "").replace(/\s+/g, " ").slice(0, 260)).join("\n");
-      if (t) bits.push("The last few messages of the open chat, for context:\n" + t);
-    } catch (e) {
-    }
-    return bits.join("\n\n");
-  }
-  function callPopulateModels() {
-    const sel = $("call-model");
-    if (!sel || sel.options.length) return;
-    sel.innerHTML = CALL_MODELS.map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
-    const want = settings.callModel || CALL_MODELS[0][0];
-    if (CALL_MODELS.some(([id]) => id === want)) sel.value = want;
-  }
-  function callRender() {
-    const box = $("call-log");
-    if (!box) return;
-    const all = callLines.concat(callCur && callCur.text ? [callCur] : []);
-    box.innerHTML = all.map((l) => `<div class="cl ${l.role === "user" ? "u" : "a"}">${escapeHtml(l.text)}</div>`).join("") || '<div class="cl empty">Say hello - the mic is live.</div>';
-    box.scrollTop = box.scrollHeight;
-  }
-  function callShow(stateText) {
-    const st = $("call-state");
-    if (st) st.textContent = stateText;
-    const dot = $("call-dot");
-    if (dot) dot.className = "call-dot" + (!callOn ? "" : stateText === "Speaking" ? " speaking" : stateText === "Thinking" ? " thinking" : " listening");
-  }
-  function callClock() {
-    const el = $("call-time");
-    if (!el) return;
-    const s = Math.max(0, Math.floor((Date.now() - callT0) / 1e3));
-    el.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-  }
-  function callStopTimer() {
-    if (callTick) {
-      clearInterval(callTick);
-      callTick = null;
-    }
-  }
-  function callEnded(note, isErr) {
-    callStopTimer();
-    callOn = false;
-    const end = $("call-end");
-    if (end) end.textContent = note ? "Close" : "End";
-    const hint = $("call-hint");
-    if (hint) {
-      hint.textContent = note || "";
-      hint.className = "call-hint" + (note ? isErr ? " bad" : "" : " hidden");
-    }
-    if (note) callShow(isErr ? "Call failed" : "Call ended");
-    else callClose();
-    callRender();
-  }
-  function callClose() {
-    callStopTimer();
-    const was = callOn;
-    callOn = false;
-    try {
-      if (was && PLATFORM.voiceCall) PLATFORM.voiceCall.stop();
-    } catch (e) {
-    }
-    callLines = [];
-    callCur = null;
-    const hint = $("call-hint");
-    if (hint) hint.className = "call-hint hidden";
-    const end = $("call-end");
-    if (end) end.textContent = "End";
-    const log = $("call-log");
-    if (log) log.innerHTML = "";
-    const box = $("call");
-    if (box) box.classList.add("hidden");
-    const mb = $("call-mute");
-    if (mb) {
-      mb.textContent = "Mute";
-      mb.classList.remove("muted");
-    }
-    callMuted = false;
-  }
-  function onCallEvent(e) {
-    if (!callOn) return;
-    try {
-      if (e.type === "state") {
-        const s = String(e.s || "");
-        if (s === "speaking") {
-          callShow("Speaking");
-          if (callCur && callCur.role === "user") {
-            callLines.push(callCur);
-            callCur = null;
-            callRender();
-          }
-        } else if (s === "thinking") {
-          callShow("Thinking");
-          if (callCur && callCur.role === "assistant") {
-            callLines.push(callCur);
-            callCur = null;
-            callRender();
-          }
-        } else if (s === "listening") {
-          callShow(callMuted ? "Muted" : "Listening");
-          if (callCur && callCur.role === "assistant") {
-            callLines.push(callCur);
-            callCur = null;
-            callRender();
-          }
-        } else if (s === "connecting") callShow("Connecting");
-      } else if (e.type === "transcript") {
-        const role = e.role === "user" ? "user" : "assistant";
-        if (e.delta) {
-          if (!callCur || callCur.role !== role) {
-            if (callCur && callCur.text) callLines.push(callCur);
-            callCur = { role, text: "" };
-          }
-          callCur.text += String(e.delta);
-          callRender();
-        } else if (e.final) {
-          const txt = String(e.final).trim();
-          if (callCur && callCur.role === role) {
-            callLines.push({ role, text: txt });
-            callCur = null;
-          } else {
-            if (callCur && callCur.text) callLines.push(callCur);
-            callCur = null;
-            callLines.push({ role, text: txt });
-          }
-          callRender();
-        }
-      } else if (e.type === "level") {
-      } else if (e.type === "error") {
-        callEnded(String(e.text || "Unknown error"), true);
-      } else if (e.type === "closed") {
-        const r = e.reason || e.text || (e.code ? "code " + e.code : "");
-        callEnded(String(r || "Connection closed"), !/normal/i.test(String(r)));
-      }
-    } catch (err) {
-    }
-  }
-  function openCall() {
-    if (!PLATFORM.voiceCall) return;
-    const box = $("call");
-    if (!box) return;
-    if (callOn) {
-      box.classList.remove("hidden");
-      return;
-    }
-    if (!(settings.apiKey || "").trim()) {
-      openSettings();
-      setStatus("Add your OpenRouter key first, then start the call");
-      return;
-    }
-    if (voiceOn) {
-      try {
-        PLATFORM.voiceLive.stop();
-      } catch (e) {
-      }
-      voiceOn = false;
-      const b = $("btn-mic");
-      if (b) b.classList.remove("on");
-    }
-    try {
-      stopSpeaking();
-    } catch (e) {
-    }
-    callPopulateModels();
-    const sel = $("call-model");
-    const model = sel && sel.value ? sel.value : CALL_MODELS[0][0];
-    if (sel && settings.callModel !== model) {
-      settings.callModel = model;
-      try {
-        saveStore();
-      } catch (e) {
-      }
-    }
-    callLines = [];
-    callCur = null;
-    callMuted = false;
-    const hint = $("call-hint");
-    if (hint) {
-      hint.className = "call-hint hidden";
-      hint.textContent = "";
-    }
-    const mb = $("call-mute");
-    if (mb) {
-      mb.textContent = "Mute";
-      mb.classList.remove("muted");
-    }
-    const end = $("call-end");
-    if (end) end.textContent = "End";
-    box.classList.remove("hidden");
-    callOn = true;
-    callT0 = Date.now();
-    callClock();
-    callStopTimer();
-    callTick = setInterval(callClock, 1e3);
-    callShow("Connecting");
-    callRender();
-    PLATFORM.voiceCall.start({ key: settings.apiKey, model, instructions: callInstructions(), voice: settings.callVoice || "" }, onCallEvent);
-  }
-  function wireCall() {
-    if (!PLATFORM.voiceCall) return;
-    const btn = $("btn-call");
-    if (btn) btn.onclick = openCall;
-    const mb = $("call-mute");
-    if (mb) mb.onclick = () => {
-      if (!callOn || !PLATFORM.voiceCall) return;
-      callMuted = !callMuted;
-      try {
-        PLATFORM.voiceCall.mute(callMuted);
-      } catch (e) {
-      }
-      mb.textContent = callMuted ? "Unmute" : "Mute";
-      mb.classList.toggle("muted", callMuted);
-      callShow(callMuted ? "Muted" : "Listening");
-    };
-    const end = $("call-end");
-    if (end) end.onclick = () => {
-      if (callOn) callEnded("");
-      else callClose();
-    };
-  }
   var recog = null;
   var voiceOn = false;
   async function startVoice() {
@@ -5520,7 +5244,6 @@ Fix the code and call create_3d_model again.`;
     wireProjects();
     wireBackup();
     $("btn-mic").onclick = startVoice;
-    wireCall();
     $("pill-credit").onclick = () => refreshCredit(true);
     $("chip-speak").onclick = async () => {
       settings.speakReplies = !settings.speakReplies;
