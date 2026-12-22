@@ -1588,6 +1588,24 @@ ${lines.join("\n").slice(0, 6e4)}`;
   }
 
   // web/native.js
+  function trace(...a) {
+    try {
+      console.info("KMTRACE " + a.join(" "));
+    } catch {
+    }
+  }
+  function chatDigest(chats2, n = 6) {
+    try {
+      const p = (x) => String(x).padStart(2, "0");
+      const stamp = (t) => {
+        const d = new Date(t || 0);
+        return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      };
+      return Object.values(chats2 || {}).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, n).map((c) => `${String(c.id || "?").slice(0, 6)}[${stamp(c.updated)} ${(c.messages || []).length}m ${c.project ? "proj " : ""}${c.running ? "running " : ""}${(c.title || "").slice(0, 18)}]`).join(" ");
+    } catch (e) {
+      return "digest failed " + e;
+    }
+  }
   var pending = /* @__PURE__ */ new Map();
   var seq = 0;
   var streams = /* @__PURE__ */ new Map();
@@ -1799,17 +1817,12 @@ ${lines.join("\n").slice(0, 6e4)}`;
       try {
         raw = bridge().loadState() || "{}";
         const o = JSON.parse(raw);
-        try {
-          if (typeof kmtrace === "function") kmtrace("load state", raw.length, "chars,", Object.keys(o.km_chats || {}).length, "chats, current", o.km_current ? "set" : "none,", "projects", ((o.km_settings || {}).projects || []).length);
-        } catch {
-        }
+        trace("load state", raw.length, "chars,", Object.keys(o.km_chats || {}).length, "chats, current", String(o.km_current || "none").slice(0, 8), "app", native.appBuild());
+        trace("load chats", chatDigest(o.km_chats));
         return o;
       } catch (e) {
         native.stateLoadFailed = true;
-        try {
-          if (typeof kmtrace === "function") kmtrace("LOAD STATE FAILED", raw.length, "chars:", String(e && e.message || e));
-        } catch {
-        }
+        trace("LOAD STATE FAILED", raw.length, "chars:", String(e && e.message || e));
         try {
           const b = bridge();
           if (b.keepBrokenState) b.keepBrokenState();
@@ -1824,22 +1837,13 @@ ${lines.join("\n").slice(0, 6e4)}`;
     },
     saveState(obj) {
       if (native.stateLoadFailed) {
-        try {
-          if (typeof kmtrace === "function") kmtrace("save state SKIPPED, load failed");
-        } catch {
-        }
+        trace("save state SKIPPED, load failed");
         return;
       }
       const json = JSON.stringify(obj);
-      try {
-        if (typeof kmtrace === "function") kmtrace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", obj.km_current ? "set" : "none");
-      } catch {
-      }
+      trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
       if (json.length > 24e6) {
-        try {
-          if (typeof kmtrace === "function") kmtrace("save state SKIPPED, too big");
-        } catch {
-        }
+        trace("save state SKIPPED, too big");
         return;
       }
       bridge().saveState(json);
@@ -2389,6 +2393,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   }
   var saveTimer = null;
   var saveDirty = false;
+  var saveSince = 0;
   function refreshSidebar() {
     if (isDocked() || !$("view-history").classList.contains("hidden")) renderHistory();
   }
@@ -2396,10 +2401,13 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     refreshSidebar();
     clearTimeout(saveTimer);
     saveDirty = true;
-    saveTimer = setTimeout(saveNow, 250);
+    if (!saveSince) saveSince = Date.now();
+    const wait = Math.max(0, Math.min(250, 5e3 - (Date.now() - saveSince)));
+    saveTimer = setTimeout(saveNow, wait);
   }
   function saveNow() {
     saveDirty = false;
+    saveSince = 0;
     if (typeof saveAll === "function") saveAll();
     else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
   }
@@ -3265,10 +3273,10 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     pendingFiles = [];
     renderAttachments();
     if (files.length) {
-      kmtrace2("send files", files.length, files.map((f) => f.kind + ":" + (f.dataUrl || f.text || "").length).join(","));
+      kmtrace("send files", files.length, files.map((f) => f.kind + ":" + (f.dataUrl || f.text || "").length).join(","));
       await checkHelper();
       c.messages.push(await buildUserMessage(text, files));
-      kmtrace2("send built");
+      kmtrace("send built");
     } else {
       c.messages.push({ role: "user", content: text });
     }
@@ -3278,7 +3286,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     autosize();
     render();
     saveChats();
-    kmtrace2("send rendered+saved");
+    kmtrace("send rendered+saved");
     follow = true;
     typer.msg = null;
     typer.shown = 0;
@@ -4429,7 +4437,7 @@ ${tools}`;
   }
   var TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|cfg|conf|env|log|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|rb|php|java|kt|kts|go|rs|c|h|cpp|hpp|cs|swift|dart|lua|sh|bash|zsh|sql|r|pl|gradle|properties|gitignore|dockerfile)$/i;
   var MAX_TEXT = 15e4;
-  function kmtrace2(...a) {
+  function kmtrace(...a) {
     try {
       console.info("KMTRACE " + a.join(" "));
     } catch (e) {
@@ -4450,11 +4458,11 @@ ${tools}`;
     });
   }
   async function shrinkImage(f) {
-    kmtrace2("shrink start", f.name, f.size, f.type);
+    kmtrace("shrink start", f.name, f.size, f.type);
     const MAX = 1600, THUMB = 220;
     if (/gif/i.test(f.type)) {
       const url = await readAs(f, "data");
-      kmtrace2("shrink gif", f.name, url.length);
+      kmtrace("shrink gif", f.name, url.length);
       return { dataUrl: url, thumb: url, w: 0, h: 0 };
     }
     let bmp = null, img = null, objUrl = null;
@@ -4489,7 +4497,7 @@ ${tools}`;
       const srcW = bmp ? bmp.width : img.naturalWidth || img.width;
       const srcH = bmp ? bmp.height : img.naturalHeight || img.height;
       if (!srcW || !srcH) throw new Error("Empty image");
-      kmtrace2("shrink decoded", f.name, srcW + "x" + srcH, small ? "small" : "big");
+      kmtrace("shrink decoded", f.name, srcW + "x" + srcH, small ? "small" : "big");
       const thumb = fit(src, srcW, srcH, THUMB, 0.7);
       let dataUrl, w = srcW, h = srcH;
       if (small) {
@@ -4500,7 +4508,7 @@ ${tools}`;
         w = big.w;
         h = big.h;
       }
-      kmtrace2("shrink done", f.name, w + "x" + h, dataUrl.length, thumb.url.length);
+      kmtrace("shrink done", f.name, w + "x" + h, dataUrl.length, thumb.url.length);
       return { dataUrl, thumb: thumb.url, w, h };
     } finally {
       try {
@@ -4521,7 +4529,7 @@ ${tools}`;
     return n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
   }
   async function addFiles(list) {
-    kmtrace2("addFiles", list.length, [...list].map((f) => `${f.name}|${f.size}|${f.type}`).join(" ; "));
+    kmtrace("addFiles", list.length, [...list].map((f) => `${f.name}|${f.size}|${f.type}`).join(" ; "));
     for (const f of [...list]) {
       if (f.size > 5e7) {
         setStatus(`${f.name} is over 50 MB - skipped`);
@@ -4545,7 +4553,7 @@ ${tools}`;
         item.error = e.message;
       }
       item.loading = false;
-      kmtrace2("addFiles item", item.name, item.kind, item.error || "ok", (item.dataUrl || item.text || "").length);
+      kmtrace("addFiles item", item.name, item.kind, item.error || "ok", (item.dataUrl || item.text || "").length);
       renderAttachments();
     }
   }

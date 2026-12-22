@@ -1,4 +1,18 @@
 // Promise wrapper around the Java bridge (window.KMAndroid) in MainActivity.java.
+// Diagnostics that always reach the app's log (MainActivity writes console messages to
+// app-log.txt). A local helper on purpose: the shared kmtrace() lives in sidepanel.js and is
+// not in this module's scope once everything is bundled, so `typeof kmtrace === "function"`
+// was always false and every state trace was silently dropped.
+function trace(...a) { try { console.info("KMTRACE " + a.join(" ")); } catch { /* ignore */ } }
+// The newest chats of a state, short: "1a2b3c 12-22 17:05 12m | ..."
+function chatDigest(chats, n = 6) {
+  try {
+    const p = (x) => String(x).padStart(2, "0");
+    const stamp = (t) => { const d = new Date(t || 0); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+    return Object.values(chats || {}).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, n)
+      .map((c) => `${String(c.id || "?").slice(0, 6)}[${stamp(c.updated)} ${(c.messages || []).length}m ${c.project ? "proj " : ""}${c.running ? "running " : ""}${(c.title || "").slice(0, 18)}]`).join(" ");
+  } catch (e) { return "digest failed " + e; }
+}
 const pending = new Map();
 let seq = 0;
 
@@ -146,12 +160,13 @@ export const native = {
     try {
       raw = bridge().loadState() || "{}";
       const o = JSON.parse(raw);
-      try { if (typeof kmtrace === "function") kmtrace("load state", raw.length, "chars,", Object.keys(o.km_chats || {}).length, "chats, current", o.km_current ? "set" : "none,", "projects", ((o.km_settings || {}).projects || []).length); } catch { /* ignore */ }
+      trace("load state", raw.length, "chars,", Object.keys(o.km_chats || {}).length, "chats, current", String(o.km_current || "none").slice(0, 8), "app", native.appBuild());
+      trace("load chats", chatDigest(o.km_chats));
       return o;
     } catch (e) {
       // Never let a bad read wipe the history: keep the file aside and save nothing this session.
       native.stateLoadFailed = true;
-      try { if (typeof kmtrace === "function") kmtrace("LOAD STATE FAILED", raw.length, "chars:", String((e && e.message) || e)); } catch { /* ignore */ }
+      trace("LOAD STATE FAILED", raw.length, "chars:", String((e && e.message) || e));
       try { const b = bridge(); if (b.keepBrokenState) b.keepBrokenState(); } catch { /* older app build */ }
       try { native.toast("Your saved history could not be read. Nothing new is saved until you reopen the app."); } catch { /* ignore */ }
       return {};
@@ -159,11 +174,11 @@ export const native = {
   },
   saveState(obj) {
     // After a failed read the chats in memory are not the saved ones - writing now would erase them.
-    if (native.stateLoadFailed) { try { if (typeof kmtrace === "function") kmtrace("save state SKIPPED, load failed"); } catch { /* ignore */ } return; }
+    if (native.stateLoadFailed) { trace("save state SKIPPED, load failed"); return; }
     const json = JSON.stringify(obj);
-    try { if (typeof kmtrace === "function") kmtrace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", obj.km_current ? "set" : "none"); } catch { /* ignore */ }
+    trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
     // A state this big can't be handed to Java without running out of memory - skip it and say so.
-    if (json.length > 24000000) { try { if (typeof kmtrace === "function") kmtrace("save state SKIPPED, too big"); } catch { /* ignore */ } return; }
+    if (json.length > 24000000) { trace("save state SKIPPED, too big"); return; }
     bridge().saveState(json);
   },
   toast(msg) { try { bridge().toast(String(msg)); } catch { /* ignore */ } },

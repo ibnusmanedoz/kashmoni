@@ -206,16 +206,22 @@ function slimChats(obj) {
 
 let saveTimer = null;
 let saveDirty = false;   // a change is waiting for its save
+let saveSince = 0;       // when the oldest unsaved change arrived
 function refreshSidebar() { if (isDocked() || !$("view-history").classList.contains("hidden")) renderHistory(); }
 function saveChats() {
   refreshSidebar();
   clearTimeout(saveTimer);
   saveDirty = true;
+  if (!saveSince) saveSince = Date.now();
+  // 250 ms after the last change, but never more than 5 s behind: streaming tokens used to
+  // reset the timer on every token, so a long reply was not saved at all until it finished.
+  const wait = Math.max(0, Math.min(250, 5000 - (Date.now() - saveSince)));
   // The saved copy is slimmed; the live chats keep their pictures.
-  saveTimer = setTimeout(saveNow, 250);
+  saveTimer = setTimeout(saveNow, wait);
 }
 function saveNow() {
   saveDirty = false;
+  saveSince = 0;
   if (typeof saveAll === "function") saveAll();
   else chrome.storage.local.set({ km_chats: slimChats(chats).chats, km_current: current });
 }
