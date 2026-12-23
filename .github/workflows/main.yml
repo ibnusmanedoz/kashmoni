@@ -39,7 +39,19 @@ jobs:
           wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip
           unzip -q gradle-8.9-bin.zip
 
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::KEYSTORE_B64 secret is not set"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/kashmoni-signing.jks"
+
       - name: Build APK
+        env:
+          KM_KEYSTORE_FILE: ${{ runner.temp }}/kashmoni-signing.jks
+          KM_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KM_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KM_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradle-8.9/bin/gradle assembleDebug --no-daemon --stacktrace -PbuildNumber=${{ github.run_number }}
 
       - name: Rename APK

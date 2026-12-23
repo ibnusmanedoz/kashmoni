@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+
+# signing keys are never committed
+*.jks
+*.keystore
+kashmoni-signing.jks

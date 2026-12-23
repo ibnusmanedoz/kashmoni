@@ -17,10 +17,10 @@ android {
     // Fixed signing key so new builds install as updates (keeps your chats and settings)
     signingConfigs {
         kashmoni {
-            storeFile file("kashmoni.keystore")
-            storePassword "kashmoni"
-            keyAlias "kashmoni"
-            keyPassword "kashmoni"
+            storeFile file(System.getenv("KM_KEYSTORE_FILE") ?: "kashmoni-signing.jks")
+            storePassword System.getenv("KM_KEYSTORE_PASSWORD") ?: ""
+            keyAlias System.getenv("KM_KEY_ALIAS") ?: "kashmoni"
+            keyPassword System.getenv("KM_KEY_PASSWORD") ?: (System.getenv("KM_KEYSTORE_PASSWORD") ?: "")
         }
     }
 
