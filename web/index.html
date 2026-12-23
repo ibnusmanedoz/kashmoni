@@ -295,6 +295,22 @@ PC over hotspot: start it on the PC with  --host 0.0.0.0  and use http://PC-IP:8
       </div>
       <div class="hint" id="bk-result">GitHub backups go to a private repo "kashmoni-backup" (needs the GitHub connection).</div>
 
+      <h3>Scheduled tasks</h3>
+      <div id="tasks-box"></div>
+      <div id="task-form">
+        <label>Name<input id="t-name" class="field" placeholder="Morning news"></label>
+        <label>What the agent should do<textarea id="t-prompt" class="field" rows="3" placeholder="Search today's tech news and give me the 5 most important stories"></textarea></label>
+        <label>Schedule<input id="t-cron" class="field" placeholder="0 8 * * *" autocomplete="off"></label>
+        <div class="hint" id="t-next"></div>
+        <label class="hint" style="display:block"><input type="checkbox" id="t-phone" checked> Send the result to my phone (Termux notification)</label>
+        <label class="hint" style="display:block"><input type="checkbox" id="t-file" checked> Save the result in the workspace (scheduled-results/)</label>
+        <div class="row">
+          <button class="btn primary" id="t-save" type="button">Save task</button>
+          <button class="btn ghost" id="t-cancel" type="button">Clear form</button>
+        </div>
+      </div>
+      <div class="hint">Every run gets its own chat titled ⏰, so it never interrupts the chat you are in. Tasks only fire while Kash Moni is open (the phone app keeps running in the background). Actions that need your OK are skipped in a scheduled run.</div>
+
       <h3>Behaviour</h3>
       <label>Ask before actions
         <select id="s-confirmMode" class="field">

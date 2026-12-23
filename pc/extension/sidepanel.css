@@ -632,3 +632,14 @@ table.usage { width: 100%; margin-bottom: 12px; font-size: 12.5px; border: 1px s
 
 /* ---------- full screen tab mode (the ⛶ button opens the chat in a normal browser tab) ---------- */
 body.full-tab .messages, body.full-tab .composer { max-width: 900px; }
+
+/* ---------- scheduled tasks ---------- */
+.task-item { border: 1px solid var(--border); background: var(--surface); border-radius: var(--r-sm); padding: 9px 10px; margin-bottom: 6px; font-size: 13px; }
+.task-head { display: flex; align-items: center; gap: 6px; }
+.form .task-head { margin-bottom: 0; font-weight: 500; }
+#tasks-box .task-head { margin-bottom: 4px; }
+.task-head span { font-weight: 400; }
+.task-last { margin-top: 4px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.task-last.bad { color: var(--danger); }
+#task-form { border: 1px solid var(--border); background: var(--surface); border-radius: var(--r); padding: 12px; margin-bottom: 12px; box-shadow: var(--shadow-sm); }
+.hint.bad { color: var(--danger); }

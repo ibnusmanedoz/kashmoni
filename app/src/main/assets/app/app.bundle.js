@@ -2605,6 +2605,17 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     }
     return chats[current];
   }
+  function openChatById(id) {
+    if (!chats[id]) return;
+    const sv = $("view-settings");
+    if (sv) sv.classList.add("hidden");
+    current = id;
+    saveChats();
+    render();
+    renderHistory();
+    showStatusOfCurrent();
+    $("messages").scrollTop = 1e9;
+  }
   async function checkHelper() {
     const chip = $("chip-helper");
     if (!settings.helperUrl || !settings.helperToken) {
@@ -4523,6 +4534,317 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       if (!isDocked() && !$("view-history").classList.contains("hidden")) closeHistory();
     });
   }
+  function cronSet(spec, lo, hi, names) {
+    const out = /* @__PURE__ */ new Set();
+    for (const part of String(spec || "").split(",")) {
+      const bits = part.split("/");
+      const step = bits[1] ? parseInt(bits[1], 10) : 1;
+      if (!step || step < 1) return null;
+      const r = bits[0];
+      let a, b;
+      if (r === "*" || r === "?") {
+        a = lo;
+        b = hi;
+      } else if (/^\d+(-\d+)?$/.test(r)) {
+        if (r.includes("-")) {
+          const p = r.split("-");
+          a = parseInt(p[0], 10);
+          b = parseInt(p[1], 10);
+        } else {
+          a = b = parseInt(r, 10);
+          if (step > 1) b = hi;
+        }
+      } else if (names) {
+        a = b = names[r.toLowerCase()];
+        if (a === void 0) return null;
+      } else return null;
+      if (!isFinite(a) || !isFinite(b) || a < lo || b > hi || b < a) return null;
+      for (let v = a; v <= b; v += step) out.add(v);
+    }
+    return out.size ? [...out].sort((x, y) => x - y) : null;
+  }
+  var CRON_MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  var CRON_DAYS = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+  var cronCache = /* @__PURE__ */ new Map();
+  var CRON_MACROS = { "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@monthly": "0 0 1 * *", "@weekly": "0 0 * * 0", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@hourly": "0 * * * *" };
+  function parseCron(expr) {
+    const key = String(expr || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const k2 = CRON_MACROS[key] || key;
+    if (cronCache.has(key)) return cronCache.get(key);
+    const f = k2.split(" ");
+    let p = null;
+    if (f.length === 5) {
+      const min = cronSet(f[0], 0, 59), hour = cronSet(f[1], 0, 23), dom = cronSet(f[2], 1, 31), mon = cronSet(f[3], 1, 12, CRON_MONTHS), dow = cronSet(f[4], 0, 7, CRON_DAYS);
+      if (min && hour && dom && mon && dow)
+        p = { min, hour, dom, mon, dow: [...new Set(dow.map((d) => d === 7 ? 0 : d))].sort(), anyDom: f[2] === "*" || f[2] === "?", anyDow: f[4] === "*" || f[4] === "?" };
+    }
+    cronCache.set(key, p);
+    return p;
+  }
+  function cronDayOk(p, d) {
+    if (!p.mon.includes(d.getMonth() + 1)) return false;
+    if (p.anyDom && p.anyDow) return true;
+    const dm = p.dom.includes(d.getDate()), dw = p.dow.includes(d.getDay());
+    if (p.anyDom) return dw;
+    if (p.anyDow) return dm;
+    return dm || dw;
+  }
+  function cronNext(expr, after = Date.now()) {
+    const p = parseCron(expr);
+    if (!p) return 0;
+    const d = new Date(after);
+    d.setSeconds(0, 0);
+    d.setMinutes(d.getMinutes() + 1);
+    for (let day = 0; day < 1600; day++) {
+      if (cronDayOk(p, d)) {
+        for (const h of p.hour) {
+          if (h < d.getHours()) continue;
+          for (const m of p.min) {
+            if (h === d.getHours() && m < d.getMinutes()) continue;
+            const x = new Date(d);
+            x.setHours(h, m, 0, 0);
+            return x.getTime();
+          }
+        }
+      }
+      d.setDate(d.getDate() + 1);
+      d.setHours(0, 0, 0, 0);
+    }
+    return 0;
+  }
+  function fmtWhen(ts) {
+    if (!ts) return "never";
+    const d = new Date(ts), now = /* @__PURE__ */ new Date(), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (d.toDateString() === now.toDateString()) return "today " + hm;
+    if (d.toDateString() === new Date(now.getTime() + 864e5).toDateString()) return "tomorrow " + hm;
+    return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()] + " " + hm + " (" + d.getDate() + "/" + (d.getMonth() + 1) + ")";
+  }
+  var tasks = () => settings.tasks = Array.isArray(settings.tasks) ? settings.tasks : [];
+  var taskSlug = (s) => String(s || "task").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "task";
+  var editingTask = null;
+  var taskTimer = null;
+  function renderTasks() {
+    const box = $("tasks-box");
+    if (!box) return;
+    const list = tasks();
+    box.innerHTML = list.length ? list.map((t) => {
+      const nextOk = !!parseCron(t.cron);
+      const state2 = t.running ? "Running now…" : !t.enabled ? "Off" : nextOk ? "Next: " + fmtWhen(t.next) : "Schedule is not valid";
+      return `<div class="task-item" data-id="${escapeHtml(t.id)}">
+      <label class="task-head"><input type="checkbox" data-act="toggle" ${t.enabled ? "checked" : ""}> <b>${escapeHtml(t.name || "Task")}</b> <span class="hint">${escapeHtml(t.cron)}</span></label>
+      <div class="hint">${escapeHtml(state2)}${t.lastRun ? " · last run " + new Date(t.lastRun).toLocaleString() : ""}</div>
+      ${t.lastText ? `<div class="task-last${t.lastErr ? " bad" : ""}">${escapeHtml(t.lastText.slice(0, 180))}</div>` : ""}
+      ${t.lastFile ? `<div class="hint">Saved: ${escapeHtml(t.lastFile)}${t.chatId && chats[t.chatId] ? ' · <a href="#" data-act="open">open chat</a>' : ""}</div>` : t.chatId && chats[t.chatId] ? '<div class="hint"><a href="#" data-act="open">open last chat</a></div>' : ""}
+      <div class="row">
+        <button class="btn ghost" data-act="run" type="button">Run now</button>
+        <button class="btn ghost" data-act="edit" type="button">Edit</button>
+        <button class="btn ghost danger" data-act="del" type="button">Delete</button>
+      </div>
+    </div>`;
+    }).join("") : '<div class="hint">No scheduled tasks yet.</div>';
+  }
+  function resetTaskForm() {
+    editingTask = null;
+    if (!$("t-name")) return;
+    $("t-name").value = "";
+    $("t-prompt").value = "";
+    $("t-cron").value = "";
+    $("t-phone").checked = true;
+    $("t-file").checked = true;
+    $("t-next").className = "hint";
+    $("t-next").textContent = TASK_HELP;
+  }
+  var TASK_HELP = 'Cron: minute hour day month weekday — "0 8 * * *" = every day 08:00, "*/30 * * * *" = every 30 min, "0 9 * * 1-5" = weekdays 09:00.';
+  function taskPreview() {
+    const el = $("t-next");
+    if (!el) return;
+    const expr = $("t-cron").value.trim();
+    if (!expr) {
+      el.className = "hint";
+      el.textContent = TASK_HELP;
+      return;
+    }
+    const ts = cronNext(expr, Date.now());
+    if (!ts) {
+      el.className = "hint bad";
+      el.textContent = "Not a valid schedule. " + TASK_HELP;
+      return;
+    }
+    el.className = "hint ok";
+    el.textContent = "Next run: " + fmtWhen(ts) + " · then " + fmtWhen(cronNext(expr, ts));
+  }
+  function saveTaskForm() {
+    const el = $("t-next");
+    const name = $("t-name").value.trim() || "Task";
+    const prompt = $("t-prompt").value.trim();
+    const cron = $("t-cron").value.trim().replace(/\s+/g, " ");
+    if (!prompt) {
+      el.className = "hint bad";
+      el.textContent = "Write what the agent should do.";
+      return;
+    }
+    if (!cronNext(cron, Date.now())) {
+      el.className = "hint bad";
+      el.textContent = "Not a valid schedule. " + TASK_HELP;
+      return;
+    }
+    const list = tasks();
+    let t = editingTask ? list.find((x) => x.id === editingTask) : null;
+    if (!t) {
+      t = { id: "k" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), enabled: true, created: Date.now() };
+      list.push(t);
+    }
+    Object.assign(t, { name, prompt, cron, deliver: { phone: $("t-phone").checked, file: $("t-file").checked } });
+    t.next = cronNext(cron, Date.now());
+    t.lastText = "";
+    t.lastErr = false;
+    resetTaskForm();
+    saveStoreSoon();
+    renderTasks();
+    setStatus(`Saved “${name}” — next run ${fmtWhen(t.next)}`);
+  }
+  function editTask(t) {
+    editingTask = t.id;
+    $("t-name").value = t.name || "";
+    $("t-prompt").value = t.prompt || "";
+    $("t-cron").value = t.cron || "";
+    $("t-phone").checked = !!(t.deliver && t.deliver.phone);
+    $("t-file").checked = !!(t.deliver && t.deliver.file);
+    taskPreview();
+    $("t-name").scrollIntoView({ block: "center" });
+  }
+  function wireTasks() {
+    const box = $("tasks-box");
+    if (!box) return;
+    box.onchange = (e) => {
+      const cb = e.target.closest('input[data-act="toggle"]');
+      if (!cb) return;
+      const t = tasks().find((x) => x.id === e.target.closest(".task-item").dataset.id);
+      if (!t) return;
+      t.enabled = cb.checked;
+      if (t.enabled && (!t.next || t.next < Date.now())) t.next = cronNext(t.cron, Date.now());
+      saveStoreSoon();
+      renderTasks();
+    };
+    box.onclick = (e) => {
+      const el = e.target.closest("[data-act]");
+      if (!el || el.tagName === "INPUT") return;
+      const item = el.closest(".task-item");
+      const t = item && tasks().find((x) => x.id === item.dataset.id);
+      if (!t) return;
+      e.preventDefault();
+      const act = el.dataset.act;
+      if (act === "run") {
+        t.next = cronNext(t.cron, Date.now()) || t.next;
+        runScheduled(t);
+        renderTasks();
+      } else if (act === "edit") editTask(t);
+      else if (act === "del") {
+        settings.tasks = tasks().filter((x) => x.id !== t.id);
+        if (editingTask === t.id) resetTaskForm();
+        saveStoreSoon();
+        renderTasks();
+      } else if (act === "open" && chats[t.chatId]) openChatById(t.chatId);
+    };
+    $("t-save").onclick = saveTaskForm;
+    $("t-cancel").onclick = () => {
+      resetTaskForm();
+    };
+    $("t-cron").oninput = taskPreview;
+    resetTaskForm();
+  }
+  async function runScheduled(t) {
+    if (t.running) return;
+    if (!settings.apiKey) {
+      t.lastText = "No OpenRouter API key set.";
+      t.lastErr = true;
+      saveStoreSoon();
+      return;
+    }
+    t.running = true;
+    t.lastStart = Date.now();
+    saveStoreSoon();
+    const id = "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    const name = t.name || "Task";
+    const c = { id, title: "⏰ " + name, created: Date.now(), updated: Date.now(), messages: [{ role: "user", content: t.prompt }], cost: 0, tokens: 0, project: settings.activeProject || "", task: t.id };
+    chats[id] = c;
+    renderHistory();
+    saveChats();
+    renderTasks();
+    let err = "";
+    try {
+      await runChat(c);
+    } catch (e) {
+      err = e.message || String(e);
+    }
+    const lastAi = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
+    const lastErr = [...c.messages].reverse().find((m) => m.role === "error");
+    const text = err || (lastErr ? lastErr.content : "") || (lastAi ? String(lastAi.content) : "") || "(no answer)";
+    t.running = false;
+    t.lastRun = Date.now();
+    t.chatId = id;
+    t.lastErr = !!err || !!lastErr;
+    t.lastText = String(text).replace(/\s+/g, " ").trim().slice(0, 300);
+    await deliverTask(t, text);
+    saveStoreSoon();
+    saveChats();
+    renderHistory();
+    renderTasks();
+    if (!$("view-settings").classList.contains("hidden")) renderTasks();
+  }
+  async function deliverTask(t, text) {
+    const d = t.deliver || {};
+    const name = t.name || "Scheduled task";
+    const plain = String(text || "").replace(/[*`#>_]/g, "").replace(/\s+/g, " ").trim();
+    const short = plain.length > 380 ? plain.slice(0, 380) + "…" : plain;
+    if (!settings.helperUrl || !settings.helperToken) return;
+    if (d.file) {
+      try {
+        const now = /* @__PURE__ */ new Date();
+        const stamp = now.toISOString().slice(0, 16).replace(/[:T]/g, "-");
+        const path = `scheduled-results/${taskSlug(name)}-${stamp}.md`;
+        const r = await helperCall("write", { path, content: `# ${name}
+
+Schedule: \`${t.cron}\`
+Run: ${now.toLocaleString()}
+
+${text}
+` });
+        if (!r || r.ok === false) throw new Error(r && (r.error || r.message) || "write failed");
+        t.lastFile = r.path || path;
+      } catch (e) {
+        t.lastFileNote = "Could not save the result: " + (e.message || e);
+      }
+    }
+    if (d.phone) {
+      try {
+        const info = await helperCall("info", {});
+        if (info && info.termux_api) await helperCall("phone", { op: "notify", title: "⏰ " + name, text: short || "Task finished", id: "km-task-" + taskSlug(t.id) });
+      } catch (e) {
+      }
+    }
+  }
+  async function taskTick() {
+    const now = Date.now();
+    let changed = false;
+    for (const t of tasks()) {
+      if (!t.enabled || t.running) continue;
+      if (!t.next || t.next < (t.created || 0) - 6e4) {
+        t.next = cronNext(t.cron, now);
+        changed = true;
+      }
+      if (!t.next || t.next > now) continue;
+      t.next = cronNext(t.cron, now);
+      changed = true;
+      runScheduled(t);
+    }
+    if (changed) saveStoreSoon();
+  }
+  function startTaskWatch() {
+    clearInterval(taskTimer);
+    taskTimer = setInterval(taskTick, 3e4);
+    setTimeout(taskTick, 5e3);
+  }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
   var FIELDS = ["comparePrices", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
   function openSettings() {
@@ -4533,6 +4855,8 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     renderMemories();
     renderUsage();
     renderProjectSettings();
+    wireTasks();
+    renderTasks();
     $("pj-form").classList.add("hidden");
     $("s-memoryOn").value = settings.memoryOn === false ? "off" : "on";
     $("conn-form").classList.add("hidden");
@@ -5672,5 +5996,6 @@ Fix the code and call create_3d_model again.`;
       if (!anyRunning()) checkHelper();
     }, 2e4);
     startCreditWatch();
+    startTaskWatch();
   })();
 })();
