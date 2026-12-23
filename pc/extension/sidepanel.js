@@ -1706,6 +1706,7 @@ function utf8ToB64(str) {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
+const BK_REPO = "kashmoni-backup";   // private GitHub repo used by the Backup buttons and chat sync
 function githubConn() { return (settings.connections || []).find((c) => /api\.github\.com/.test(c.baseUrl || "") && c.token); }
 async function gh(method, path, body, accept) {
   const c = githubConn();
