@@ -2290,10 +2290,17 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   var settings = { ...DEFAULTS };
   var chats = {};
   var current = null;
-  var running = null;
-  var runChatId = null;
   var helperOk = false;
-  var draft = null;
+  var RUNS = /* @__PURE__ */ new Map();
+  var runOf = (id) => RUNS.get(id) || null;
+  var isRunning = (id) => {
+    const r = id ? RUNS.get(id) : null;
+    return !!r && !r.done;
+  };
+  var anyRunning = () => {
+    for (const r of RUNS.values()) if (!r.done) return true;
+    return false;
+  };
   var pendingFiles = [];
   var openSteps = /* @__PURE__ */ new Set();
   async function load() {
@@ -2564,7 +2571,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
     let syncTimer = null;
     chrome.storage.onChanged.addListener((ch, area) => {
-      if (area !== "local" || running || draft) return;
+      if (area !== "local" || anyRunning()) return;
       if (ch.km_settings && ch.km_settings.newValue) {
         settings = { ...DEFAULTS, ...ch.km_settings.newValue };
         applyTheme();
@@ -2574,7 +2581,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       const ncur = ch.km_current ? ch.km_current.newValue : current;
       clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
-        if (running || draft) return;
+        if (anyRunning()) return;
         if (ncur === current && JSON.stringify(nc) === JSON.stringify(chats)) return;
         chats = nc;
         current = ncur && nc[ncur] ? ncur : null;
@@ -2796,7 +2803,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     else if (PLATFORM.openExternal) PLATFORM.openExternal(url);
   }
   function userBubble(m, i) {
-    if (editingIdx === i && editingChat === current && !running) return editorBubble(m, i);
+    if (editingIdx === i && editingChat === current && !isRunning(current)) return editorBubble(m, i);
     const acts = versionSwitch(m, i) + msgActions(i, "user");
     if (typeof m.content === "string") return `<div class="msg user">${escapeHtml(m.content)}${acts}</div>`;
     const text = m.display ?? m.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
@@ -2868,7 +2875,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     const box = $("edit-box");
     const text = box ? box.value.trim() : "";
     editingIdx = null;
-    if (!m || !text || running) {
+    if (!m || !text || isRunning(current)) {
       render();
       return;
     }
@@ -2889,7 +2896,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
   }
   async function tryAgain(aiIdx) {
     const c = chats[current];
-    if (!c || running) return;
+    if (!c || isRunning(c.id)) return;
     const u = lastUserBefore(c, aiIdx);
     if (u < 0) return;
     const m = c.messages[u];
@@ -2945,46 +2952,61 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     mdMemo.set(m, { src: m.content, html });
     return html;
   }
-  var typer = { shown: 0, msg: null, raf: 0, frame: 0 };
   var follow = true;
   var lastAutoTop = 0;
   var touching = false;
-  function typedTarget() {
-    if (draft && draft.content) return draft.content;
-    if (typer.msg) return typer.msg.content || "";
+  var typingRaf = 0;
+  function newTyper() {
+    return { shown: 0, msg: null, frame: 0 };
+  }
+  function typedTarget(run) {
+    if (run.draft && run.draft.content) return run.draft.content;
+    if (run.typer.msg) return run.typer.msg.content || "";
     return null;
   }
   function typingTick() {
-    typer.raf = 0;
-    const full = typedTarget();
-    if (full == null) {
-      typer.shown = 0;
-      return;
-    }
-    const backlog = full.length - typer.shown;
-    if (backlog > 0) {
-      typer.shown += Math.min(28, 3 + Math.ceil(backlog / 90));
-      if (typer.shown > full.length) typer.shown = full.length;
-      if (++typer.frame % 2 === 0 || typer.shown === full.length) {
-        const el = $("messages").querySelector("[data-typing]");
-        if (el) el.innerHTML = renderMarkdown(full.slice(0, typer.shown) + " ▍");
-        else if (typer.msg) typer.shown = full.length;
-        autoScroll();
+    typingRaf = 0;
+    let more = false;
+    for (const [id, run] of RUNS) {
+      const t = run.typer;
+      const full = typedTarget(run);
+      if (full == null) {
+        t.shown = 0;
+        if (run.done) RUNS.delete(id);
+        continue;
       }
+      const backlog = full.length - t.shown;
+      if (backlog > 0) {
+        t.shown += Math.min(28, 3 + Math.ceil(backlog / 90));
+        if (t.shown > full.length) t.shown = full.length;
+        if (++t.frame % 2 === 0 || t.shown === full.length) {
+          if (id === current) {
+            const el = $("messages").querySelector("[data-typing]");
+            if (el) el.innerHTML = renderMarkdown(full.slice(0, t.shown) + " ▍");
+            else if (t.msg) t.shown = full.length;
+            autoScroll();
+          }
+        }
+      }
+      if (t.msg && !run.draft && t.shown >= (t.msg.content || "").length) {
+        t.msg = null;
+        t.shown = 0;
+        t.frame = 0;
+        if (id === current) render();
+        if (run.done) {
+          RUNS.delete(id);
+          continue;
+        }
+      }
+      if (backlog > 0 || run.draft) more = true;
     }
-    if (typer.msg && !draft && typer.shown >= (typer.msg.content || "").length) {
-      typer.msg = null;
-      typer.shown = 0;
-      render();
-      return;
-    }
-    if (backlog > 0 || draft) typer.raf = requestAnimationFrame(typingTick);
+    if (more) typingRaf = requestAnimationFrame(typingTick);
   }
   function kickTyping() {
-    if (!typer.raf) typer.raf = requestAnimationFrame(typingTick);
+    if (!typingRaf) typingRaf = requestAnimationFrame(typingTick);
   }
-  function typedHtml(full) {
-    return renderMarkdown(full.slice(0, Math.min(typer.shown, full.length)) + " ▍");
+  function typedHtml(full, shown) {
+    return renderMarkdown(full.slice(0, Math.min(shown, full.length)) + " ▍");
   }
   function autoScroll() {
     const box = $("messages");
@@ -3027,12 +3049,16 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     };
   }
   function syncSendBtn() {
-    const stop = !!running;
+    const stop = isRunning(current);
     const b = $("btn-send");
     if (b.classList.contains("stop") === stop) return;
     b.classList.toggle("stop", stop);
     b.innerHTML = stop ? ICON.stop : ICON.send;
     b.title = stop ? "Stop" : "Send";
+  }
+  function showStatusOfCurrent() {
+    const r = runOf(current);
+    $("status-line").textContent = r && !r.done ? r.status || "Working…" : "";
   }
   var HOME_TABS = {
     chat: {
@@ -3096,6 +3122,8 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
       group = null;
     };
     const msgs = c.messages;
+    const run = runOf(c.id) || null;
+    const tp = run ? run.typer : null;
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
       if (m.role === "user" && !m.auto) {
@@ -3113,7 +3141,7 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         }
       } else if (m.role === "assistant") {
         flush(false);
-        if (m.content && m.content.trim()) html += m === typer.msg && typer.shown < m.content.length ? `<div class="msg ai streaming" data-typing="1">${typedHtml(m.content)}</div>` : `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
+        if (m.content && m.content.trim()) html += tp && m === tp.msg && tp.shown < m.content.length ? `<div class="msg ai streaming" data-typing="1">${typedHtml(m.content, tp.shown)}</div>` : `<div class="msg ai">${mdOf(m)}${msgActions(i, "ai")}</div>`;
       } else if (m.role === "artifact") {
         group = group || newGroup();
         group.artifacts.push(m);
@@ -3125,31 +3153,34 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
         html += `<div class="note-box">${escapeHtml(m.content)}</div>`;
       }
     }
-    const here = !!running && c.id === runChatId;
-    if (here && !group && !(draft && draft.content)) {
+    const here = isRunning(c.id);
+    const liveDraft = here && run ? run.draft : null;
+    if (here && !group && !(liveDraft && liveDraft.content)) {
       group = newGroup();
       group.id = "w-live";
     }
-    const writing = !!(here && draft && draft.content);
+    const writing = !!(liveDraft && liveDraft.content);
     flush(here && !writing);
     const lastMsg = c.messages[c.messages.length - 1];
-    if (running && !here) {
-      const rc = chats[runChatId];
-      html += `<div class="resume"><button class="btn ghost" data-goto-running="1">⏳ Working in “${escapeHtml(rc ? rc.title || "another chat" : "another chat")}” · tap to watch</button></div>`;
+    const others = [...RUNS.entries()].filter(([id, r]) => id !== c.id && !r.done).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+    if (others.length) {
+      const [oid, orun] = others[0], oc = chats[oid];
+      const name = oc ? oc.title || "another chat" : orun.title || "another chat";
+      html += `<div class="resume"><button class="btn ghost" data-goto-running="${oid}">⏳ Working in “${escapeHtml(name)}”${others.length > 1 ? ` +${others.length - 1} more` : ""} · tap to watch</button></div>`;
     }
-    if (!running && !c.interrupted && lastMsg && lastMsg.role === "error")
+    if (!isRunning(c.id) && !c.interrupted && lastMsg && lastMsg.role === "error")
       html += `<div class="resume"><button class="btn ghost retry" data-retry="1" title="Run your last request again - no need to retype it">${ICON.retry} Retry</button></div>`;
-    if (!running && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
+    if (!isRunning(c.id) && c.interrupted) html += `<div class="resume"><button class="btn primary" data-resume="1">⏯ Resume the interrupted task</button></div>`;
     const live2 = box.querySelector(".msg.ai.streaming[data-live]");
     const sameList = lastCommit === html;
     if (sameList) {
-      if (writing && !live2) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>`);
+      if (writing && !live2) box.insertAdjacentHTML("beforeend", `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(liveDraft.content, tp.shown)}</div>`);
       else if (!writing && live2) live2.remove();
     } else {
-      box.innerHTML = html + (writing ? `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(draft.content)}</div>` : "");
+      box.innerHTML = html + (writing ? `<div class="msg ai streaming" data-live="1" data-typing="1">${typedHtml(liveDraft.content, tp.shown)}</div>` : "");
       lastCommit = html;
     }
-    if (writing || typer.msg) kickTyping();
+    if (writing || tp && tp.msg) kickTyping();
     if (follow && !touching) {
       box.scrollTop = box.scrollHeight;
       lastAutoTop = box.scrollTop;
@@ -3368,16 +3399,26 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     updatePills();
   }
   var liveStatus = "Thinking…";
-  function setStatus(t) {
+  function setStatus(t, chatId) {
+    if (chatId && chatId !== current) return;
     $("status-line").textContent = t;
-    if (running && /…$/.test(t) && !/^Running /.test(t)) {
+    if (isRunning(current) && /…$/.test(t) && !/^Running /.test(t)) {
       liveStatus = /^Working… \(step/.test(t) ? "Thinking…" : t;
       const row = document.querySelector("#w-live-now");
       if (row) row.textContent = liveStatus;
     }
   }
-  function confirmAction(text) {
+  function confirmAction(text, chatId) {
     return new Promise((resolve) => {
+      const run = chatId ? runOf(chatId) : null;
+      if (chatId && chatId !== current) {
+        const oc = chats[chatId];
+        if (oc) {
+          oc.messages.push({ role: "note", content: "Needs your OK: " + text.replace(/[*`#]/g, "").slice(0, 300) + " - switch to this chat and ask again." });
+          saveChats();
+        }
+        return resolve(false);
+      }
       $("confirm-text").innerHTML = renderMarkdown(text);
       $("confirm-bar").classList.remove("hidden");
       setStatus("Waiting for your OK…");
@@ -3388,16 +3429,12 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       };
       $("confirm-yes").onclick = () => done(true);
       $("confirm-no").onclick = () => done(false);
-      if (running) running.signal.addEventListener("abort", () => done(false), { once: true });
+      if (run) run.ctrl.signal.addEventListener("abort", () => done(false), { once: true });
     });
   }
   async function send(text) {
     text = (text || "").trim();
-    if (running && current !== runChatId) {
-      setStatus("A task is still running in another chat. Wait for it, or open it and stop it.");
-      return;
-    }
-    if (!text && !pendingFiles.length || running) return;
+    if (!text && !pendingFiles.length || isRunning(current)) return;
     if (pendingFiles.some((f) => f.loading)) {
       setStatus("Still reading your files…");
       return;
@@ -3429,14 +3466,12 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     saveChats();
     kmtrace("send rendered+saved");
     follow = true;
-    typer.msg = null;
-    typer.shown = 0;
     $("messages").scrollTop = $("messages").scrollHeight;
     await runChat(c);
   }
   async function compactCurrentChat() {
     const c = chats[current];
-    if (running) return;
+    if (isRunning(current)) return;
     if (!c || (c.messages || []).length < 4) {
       setStatus("Compact needs at least 4 messages in this chat.");
       return;
@@ -3476,7 +3511,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
   }
   function resumeInterrupted(auto) {
     const c = chats[current];
-    if (!c || running || !c.interrupted) return false;
+    if (!c || isRunning(c.id) || !c.interrupted) return false;
     c.interrupted = false;
     if (auto) {
       let note = PLATFORM.name === "android" ? "Android stopped me while I was working in the background, so I picked the task back up by myself." : "The panel closed while I was working, so I picked the task back up by myself.";
@@ -3496,18 +3531,21 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     runChat(c);
     return true;
   }
-  function stopRun() {
-    const c = chats[runChatId] || chats[current];
+  function stopRun(chatId) {
+    const id = chatId || current;
+    const c = chats[id];
+    const run = runOf(id);
     if (c) {
       c.stopRequested = true;
       saveChats();
     }
-    setStatus("Stopping…");
+    setStatus("Stopping…", id);
+    const last = ![...RUNS.values()].some((r) => !r.done && r !== run);
     try {
-      if (PLATFORM.cancelAll) PLATFORM.cancelAll();
+      if (PLATFORM.cancelAll && last) PLATFORM.cancelAll();
     } catch {
     }
-    if (running) running.abort();
+    if (run) run.ctrl.abort();
     else if (c) {
       c.interrupted = false;
       render();
@@ -3516,45 +3554,52 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
   }
   async function runChat(c) {
     stopSpeaking();
+    if (isRunning(c.id)) return;
     const model = currentModel();
-    running = new AbortController();
-    runChatId = c.id;
-    liveStatus = "Thinking…";
+    const run = { ctrl: new AbortController(), draft: null, status: "Thinking…", typer: newTyper(), done: false, at: Date.now(), title: c.title || "chat" };
+    const firstRun = !anyRunning();
+    RUNS.set(c.id, run);
+    if (current === c.id) liveStatus = "Thinking…";
     c.running = true;
     c.interrupted = false;
     c.stopRequested = false;
     saveChats();
     renderHistory();
     render();
-    $("btn-send").classList.add("stop");
-    $("btn-send").innerHTML = ICON.stop;
-    $("btn-send").title = "Stop";
-    if (PLATFORM.busy) PLATFORM.busy(true);
+    syncSendBtn();
+    if (firstRun && PLATFORM.busy) PLATFORM.busy(true);
     await checkHelper();
     let nextWarn = Number(settings.taskWarn) || 0;
     try {
-      await runAgent(c, settings, model, helperOk, running.signal, {
+      await runAgent(c, settings, model, helperOk, run.ctrl.signal, {
         onUpdate: () => {
           c.updated = Date.now();
-          render();
+          run.at = Date.now();
+          if (current === c.id) render();
           saveChats();
         },
-        onStatus: setStatus,
-        confirm: confirmAction,
+        onStatus: (t) => {
+          run.status = t;
+          setStatus(t, c.id);
+        },
+        confirm: (text) => confirmAction(text, c.id),
         onStream: (acc) => {
-          if (acc !== draft) typer.shown = 0;
-          draft = acc;
-          if (acc.content) setStatus("Writing…");
-          renderSoon();
+          if (acc !== run.draft) run.typer.shown = 0;
+          run.draft = acc;
+          if (acc.content) {
+            run.at = Date.now();
+            setStatus("Writing…", c.id);
+          }
+          if (current === c.id) renderSoon();
         },
         onStreamEnd: () => {
           const last = c.messages[c.messages.length - 1];
-          if (draft && last && last.role === "assistant" && last.content && last.content === draft.content && typer.shown < last.content.length) typer.msg = last;
+          if (run.draft && last && last.role === "assistant" && last.content && last.content === run.draft.content && run.typer.shown < last.content.length) run.typer.msg = last;
           else {
-            typer.msg = null;
-            typer.shown = 0;
+            run.typer.msg = null;
+            run.typer.shown = 0;
           }
-          draft = null;
+          run.draft = null;
         },
         localTool,
         onCost: (a, m, u) => {
@@ -3567,41 +3612,41 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
           if (settings.dailyBudget > 0 && today >= settings.dailyBudget) throw new Error(`Daily budget of $${settings.dailyBudget} reached (${moneyBoth(today)} spent today). Raise it in Settings → Spending.`);
           if (settings.monthlyBudget > 0 && month >= settings.monthlyBudget) throw new Error(`Monthly budget of $${settings.monthlyBudget} reached (${moneyBoth(month)} this month). Raise it in Settings → Spending.`);
           if (nextWarn > 0 && taskCost >= nextWarn) {
-            const ok = await confirmAction(`This task has cost **${moneyBoth(taskCost)}** so far. Keep going?`);
+            const ok = await confirmAction(`This task has cost **${moneyBoth(taskCost)}** so far. Keep going?`, c.id);
             if (!ok) throw new Error(`Stopped at ${moneyBoth(taskCost)} - you chose not to continue.`);
             nextWarn += Number(settings.taskWarn) || 0;
           }
         }
       }, PLATFORM);
       const lastAi = [...c.messages].reverse().find((m) => m.role === "assistant");
-      setStatus(model === "auto" && lastAi && lastAi.model && /:free$|^openrouter\/free/.test(lastAi.model) ? "Done · answered free ($0)" : "Done");
-      if (settings.speakReplies) {
+      setStatus(model === "auto" && lastAi && lastAi.model && /:free$|^openrouter\/free/.test(lastAi.model) ? "Done · answered free ($0)" : "Done", c.id);
+      if (settings.speakReplies && current === c.id) {
         const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
         if (last) speak(last.content);
       }
     } catch (e) {
       if (e.name === "AbortError") {
         c.messages.push({ role: "error", content: "Stopped." });
-        setStatus("Stopped");
+        setStatus("Stopped", c.id);
       } else {
         c.messages.push({ role: "error", content: e.message || String(e) });
-        setStatus("Error");
+        setStatus("Error", c.id);
       }
     } finally {
-      if (PLATFORM.busy) PLATFORM.busy(false);
       fixDangling(c);
-      draft = null;
-      if (!typer.msg) typer.shown = 0;
-      running = null;
-      runChatId = null;
+      run.draft = null;
+      if (!run.typer.msg) run.typer.shown = 0;
+      run.done = true;
+      run.status = "";
+      if (!run.typer.msg) RUNS.delete(c.id);
       c.running = false;
       c.stopRequested = false;
-      if (current !== c.id) setStatus(`Finished in “${c.title || "chat"}”`);
+      if (PLATFORM.busy) PLATFORM.busy(anyRunning());
+      if (current !== c.id) {
+        if (!isRunning(current)) setStatus(`Finished in “${c.title || "chat"}”`);
+      } else $("confirm-bar").classList.add("hidden");
       renderHistory();
-      $("btn-send").classList.remove("stop");
-      $("btn-send").innerHTML = ICON.send;
-      $("btn-send").title = "Send";
-      $("confirm-bar").classList.add("hidden");
+      syncSendBtn();
       render();
       saveChats();
       refreshCredit(false);
@@ -4084,7 +4129,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     $("chip-project").onclick = openProjects;
     $("proj-list").onclick = (e) => {
       const it = e.target.closest("[data-proj]");
-      if (it && !running) {
+      if (it && !anyRunning()) {
         switchProject(it.dataset.proj);
         $("view-projects").classList.add("hidden");
       }
@@ -4402,7 +4447,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
         last = g;
       }
       const proj = (all || q) && c.project ? `<div class="d">${escapeHtml(projName(c.project))}</div>` : "";
-      html += `<div class="h-item ${c.id === current ? "active" : ""}${running && c.id === runChatId ? " busy" : ""}" data-id="${c.id}" title="${escapeHtml(c.title)}">
+      html += `<div class="h-item ${c.id === current ? "active" : ""}${isRunning(c.id) ? " busy" : ""}" data-id="${c.id}" title="${escapeHtml(c.title)}">
       <div class="t"><div>${escapeHtml(c.title)}</div>${proj}</div>
       <button data-del="${c.id}" title="Delete">${ICON.trash}</button>
     </div>`;
@@ -5335,12 +5380,13 @@ Fix the code and call create_3d_model again.`;
         send($("input").value);
       }
     });
-    $("btn-send").onclick = () => running ? stopRun() : send($("input").value);
+    $("btn-send").onclick = () => isRunning(current) ? stopRun() : send($("input").value);
     const newChat = () => {
       current = null;
       render();
       saveChats();
       renderHistory();
+      showStatusOfCurrent();
       if (!isDocked()) closeHistory();
       $("input").focus();
     };
@@ -5379,7 +5425,7 @@ Fix the code and call create_3d_model again.`;
     $("s-test-key").onclick = testKey;
     $("s-test-helper").onclick = testHelper;
     $("s-clear").onclick = () => {
-      if (running) return;
+      if (anyRunning()) return;
       if (!$("s-clear").dataset.sure) {
         $("s-clear").dataset.sure = "1";
         $("s-clear").textContent = "Tap again to delete ALL chats";
@@ -5402,7 +5448,7 @@ Fix the code and call create_3d_model again.`;
       }
       const del = e.target.closest("[data-del]");
       if (del) {
-        if (running && del.dataset.del === runChatId) {
+        if (isRunning(del.dataset.del)) {
           setStatus("That chat is still working. Stop it first.");
           return;
         }
@@ -5419,6 +5465,7 @@ Fix the code and call create_3d_model again.`;
         saveChats();
         render();
         renderHistory();
+        showStatusOfCurrent();
         if (!isDocked()) closeHistory();
         $("messages").scrollTop = 1e9;
       }
@@ -5465,19 +5512,22 @@ Fix the code and call create_3d_model again.`;
         openDocument({ kind: "doc", url: pvu.dataset.previewUrl, title: pvu.dataset.previewTitle });
         return;
       }
-      if (e.target.closest("[data-goto-running]")) {
-        if (runChatId && chats[runChatId]) {
-          current = runChatId;
+      const go = e.target.closest("[data-goto-running]");
+      if (go) {
+        const id = go.dataset.gotoRunning;
+        if (chats[id]) {
+          current = id;
           saveChats();
           render();
           renderHistory();
+          showStatusOfCurrent();
           $("messages").scrollTop = 1e9;
         }
         return;
       }
       if (e.target.closest("[data-retry]")) {
         const c = chats[current];
-        if (c && !running) {
+        if (c && !isRunning(c.id)) {
           while (c.messages.length && c.messages[c.messages.length - 1].role === "error") c.messages.pop();
           fixDangling(c);
           runChat(c);
@@ -5490,8 +5540,8 @@ Fix the code and call create_3d_model again.`;
       }
       const ed = e.target.closest("[data-edit]");
       if (ed) {
-        if (running) {
-          setStatus("Wait for the current task to finish (or stop it) before editing.");
+        if (isRunning(current)) {
+          setStatus("Wait for this chat's task to finish (or stop it) before editing.");
           return;
         }
         editingIdx = Number(ed.dataset.edit);
@@ -5517,8 +5567,8 @@ Fix the code and call create_3d_model again.`;
       }
       const ag = e.target.closest("[data-again]");
       if (ag) {
-        if (running) {
-          setStatus("Wait for the current task to finish (or stop it) first.");
+        if (isRunning(current)) {
+          setStatus("Wait for this chat's task to finish (or stop it) first.");
           return;
         }
         tryAgain(Number(ag.dataset.again));
@@ -5526,7 +5576,7 @@ Fix the code and call create_3d_model again.`;
       }
       const vs = e.target.closest("[data-ver]");
       if (vs) {
-        if (running) return;
+        if (isRunning(current)) return;
         const c = chats[current];
         switchVersion(c, Number(vs.dataset.ver), Number(vs.dataset.dir));
         render();
@@ -5619,7 +5669,7 @@ Fix the code and call create_3d_model again.`;
     if (settings.homeUrl) native.browser("open", { url: settings.homeUrl }).catch(() => {
     });
     setInterval(() => {
-      if (!running) checkHelper();
+      if (!anyRunning()) checkHelper();
     }, 2e4);
     startCreditWatch();
   })();
