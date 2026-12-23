@@ -1256,7 +1256,7 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
       for (const k of Object.keys(it)) if (!(k in prev)) prev[k] = it[k];
     }
   }
-  async function callModel(settings2, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
+  async function callModel2(settings2, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
     const body = { model, messages, usage: { include: true }, stream: true };
     if (tools && tools.length) {
       body.tools = tools;
@@ -1463,7 +1463,7 @@ ${rest.length} older unrelated memories (${rest.map((m) => m.id).join(", ")}) ar
     }
     const prompt = `${chat2.summary ? "Earlier summary:\n" + chat2.summary.text + "\n\n" : ""}Conversation to summarise:
 ${lines.join("\n").slice(0, 6e4)}`;
-    const res = await callModel(settings2, model, [
+    const res = await callModel2(settings2, model, [
       { role: "system", content: "Summarise this conversation between a user and their AI agent so the agent can continue the work. Keep: the user's goals and preferences, decisions made, files/folders/URLs/commands that matter, what was built or changed, current state, open problems and next steps. Be specific and compact (max ~400 words). Plain text." },
       { role: "user", content: prompt }
     ], [], signal, platform, null);
@@ -1477,7 +1477,7 @@ ${lines.join("\n").slice(0, 6e4)}`;
     if (!settings2.freeModel || Date.now() < freeCooldownUntil) return null;
     try {
       const free = { ...settings2, fallbackModel: "", reasoning: "default", maxTokens: 0 };
-      const msg = await callModel(free, settings2.freeModel, messages, tools, signal, platform, onDelta, 1);
+      const msg = await callModel2(free, settings2.freeModel, messages, tools, signal, platform, onDelta, 1);
       const text = (msg.content || "").trim();
       if (msg.tool_calls.length || !text) return null;
       if (/^(sure|ok(ay)?|alright|great)?[\s,.!]*(let me|i'?ll|i will|i'm going to|one moment)\b/i.test(text) && text.length < 400) return null;
@@ -1523,7 +1523,7 @@ ${lines.join("\n").slice(0, 6e4)}`;
       let msg = auto && step === 0 ? await tryFree(settings2, messages, tools, signal, platform, hooks.onStream) : null;
       if (!msg) {
         if (auto && step === 0 && hooks.onStreamEnd) hooks.onStreamEnd();
-        msg = await callModel(settings2, model, messages, tools, signal, platform, hooks.onStream);
+        msg = await callModel2(settings2, model, messages, tools, signal, platform, hooks.onStream);
       }
       const u = msg.usage || {};
       addCost(u.cost, msg.model || model, u);
@@ -6209,5 +6209,76 @@ Fix the code and call create_3d_model again.`;
     startCreditWatch();
     startTaskWatch();
     startChatSync();
+    if (PLATFORM.name === "extension") startOfficeBridge();
   })();
+  var LO_BRIDGE = "http://127.0.0.1:8766";
+  var LO_SYSTEM = "You are Kash Moni AI working inside LibreOffice (Writer, Calc, Impress, Draw). The user's message holds an INSTRUCTION and the TEXT to work on between <<< and >>>. Do what the instruction says and reply with the replacement text ONLY: no preamble, no explanation, no surrounding quotes or code fence. Keep the language and the line breaks, list markers and paragraph structure of the original.";
+  var LO_MINUTES = 4;
+  function loEndpoint(path, body) {
+    return fetch(LO_BRIDGE + path, body === void 0 ? { cache: "no-store" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store" });
+  }
+  async function loAnswer(job) {
+    try {
+      if (!settings.apiKey) return { ok: false, error: "Add your OpenRouter API key in Kash Moni Settings." };
+      let model = currentModel();
+      if (!model || model === "auto") model = settings.model || settings.freeModel || "";
+      if (!model) return { ok: false, error: "Pick a model in Kash Moni Settings." };
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), LO_MINUTES * 6e4);
+      try {
+        const s = { ...settings, maxTokens: Math.max(Number(settings.maxTokens) || 0, 8e3) };
+        const res = await callModel(
+          s,
+          model,
+          [{ role: "system", content: LO_SYSTEM }, { role: "user", content: String(job.prompt || "") }],
+          [],
+          ctrl.signal,
+          PLATFORM,
+          null,
+          2
+        );
+        let text = String(res.content || "").trim();
+        const fenced = text.match(/^```[a-zA-Z]*\n([\s\S]*?)\n?```$/);
+        if (fenced) text = fenced[1].trim();
+        const u = res.usage || {};
+        recordCost(Number(u.cost) || 0, model, u);
+        if (!text) return { ok: false, error: "The model sent an empty answer." };
+        return { ok: true, text, model };
+      } catch (e) {
+        return { ok: false, error: e.name === "AbortError" ? "Kash Moni took longer than " + LO_MINUTES + " minutes. Select a shorter text." : String(e.message || e) };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (e) {
+      return { ok: false, error: String(e.message || e) };
+    }
+  }
+  async function startOfficeBridge() {
+    let down = false;
+    for (; ; ) {
+      try {
+        const r = await loEndpoint("/next?wait=20");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        if (down) {
+          down = false;
+          kmtrace("office bridge is back");
+        }
+        const job = (await r.json()).job;
+        if (job && job.id) {
+          kmtrace("office job", job.id, String(job.prompt || "").length + " chars");
+          const ans = await loAnswer(job);
+          try {
+            await loEndpoint("/answer", { id: job.id, ...ans });
+          } catch (e) {
+          }
+        }
+      } catch (e) {
+        if (!down) {
+          down = true;
+          kmtrace("office bridge not running:", String(e.message || e));
+        }
+        await new Promise((r) => setTimeout(r, 5e3));
+      }
+    }
+  }
 })();

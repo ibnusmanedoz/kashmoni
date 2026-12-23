@@ -210,7 +210,7 @@ function mergeReasoningDetails(acc, items) {
 }
 
 // Calls OpenRouter with streaming. onDelta(acc) is called as text arrives.
-async function callModel(settings, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
+export async function callModel(settings, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
   const body = { model, messages, usage: { include: true }, stream: true };
   if (tools && tools.length) { body.tools = tools; body.tool_choice = "auto"; }
   if (settings.fallbackModel && settings.fallbackModel !== model) body.models = [model, settings.fallbackModel];
