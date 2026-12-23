@@ -2266,6 +2266,13 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     customInstructions: "",
     connections: [],
     homeUrl: "https://www.google.com",
+    chatSync: false,
+    // sync chats across devices through the private GitHub repo
+    chatSyncRepo: "",
+    // "login/repo" once known
+    chatSyncAt: 0,
+    chatSyncErr: "",
+    chatSyncTomb: {},
     memories: [],
     memoryOn: true,
     imageModel: "google/gemini-3.1-flash-image",
@@ -3660,6 +3667,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       syncSendBtn();
       render();
       saveChats();
+      csSoon(2500);
       refreshCredit(false);
     }
   }
@@ -4214,6 +4222,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
     return btoa(bin);
   }
+  var BK_REPO = "kashmoni-backup";
   function githubConn() {
     return (settings.connections || []).find((c) => /api\.github\.com/.test(c.baseUrl || "") && c.token);
   }
@@ -4301,6 +4310,205 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
         out(err.message, false);
       }
     };
+    $("cs-on").onchange = async () => {
+      settings.chatSync = $("cs-on").checked;
+      if (!settings.chatSync) settings.chatSyncErr = "";
+      await saveStore();
+      renderChatSync();
+      if (settings.chatSync) csSoon(400);
+    };
+    $("cs-now").onclick = async () => {
+      settings.chatSyncErr = "";
+      csNote("Syncing…");
+      await csSync(true);
+    };
+  }
+  var CS_BIG = 4e6;
+  var csBusy = false;
+  var csTimer = null;
+  var csInt = null;
+  var csLast = null;
+  var csLog = (t, n) => {
+    try {
+      if (typeof kmtrace === "function") kmtrace("chatsync " + t + ": " + n);
+    } catch {
+    }
+  };
+  var csStamp = (c) => c && (c.updated || c.created) || 0;
+  function csNote(t, ok) {
+    const el = $("cs-result");
+    if (el) {
+      el.className = "hint" + (ok === true ? " ok" : ok === false ? " bad" : "");
+      el.textContent = t;
+    }
+  }
+  function renderChatSync(busy) {
+    const cb = $("cs-on");
+    if (cb) cb.checked = !!settings.chatSync;
+    if (!$("cs-result")) return;
+    if (busy || csBusy) return csNote("Syncing…");
+    if (!githubConn()) return csNote("Needs the GitHub connection on this device (Settings > Connections, a token with repo scope).");
+    if (settings.chatSyncErr) return csNote("Sync error: " + settings.chatSyncErr, false);
+    if (!settings.chatSync) return csNote("Off. When on, each chat is kept as its own file in the private repo and pulled on the other device; a chat deleted here is deleted there too.");
+    const t = settings.chatSyncAt || 0, sec = t ? Math.round((Date.now() - t) / 1e3) : 0;
+    const when = !t ? "not yet" : sec < 90 ? sec + " s ago" : Math.round(sec / 60) + " min ago";
+    csNote("On · last sync " + when + (csLast ? " · pulled " + csLast.pulled + ", pushed " + csLast.pushed : "") + ". Newest change wins when both devices edited the same chat.", true);
+  }
+  async function csRepo() {
+    if (settings.chatSyncRepo && /^[^\/\s]+\/[^\/\s]+$/.test(settings.chatSyncRepo)) return settings.chatSyncRepo;
+    const me = await gh("GET", "/user");
+    if (me.status !== 200 || !me.json || !me.json.login) throw new Error("GitHub login failed (" + me.status + ")");
+    const login = me.json.login;
+    const have = await gh("GET", "/repos/" + login + "/" + BK_REPO);
+    if (have.status === 404) {
+      const mk = await gh("POST", "/user/repos", { name: BK_REPO, private: true, auto_init: true, description: "Kash Moni AI private backups" });
+      if (mk.status >= 300) throw new Error("Could not create the private repo: " + String(mk.text || "").slice(0, 120));
+    } else if (have.status !== 200) throw new Error("GitHub repo check failed (" + have.status + ")");
+    settings.chatSyncRepo = login + "/" + BK_REPO;
+    return settings.chatSyncRepo;
+  }
+  async function csList(repo) {
+    const r = await gh("GET", "/repos/" + repo + "/contents/chats");
+    if (r.status === 404) return [];
+    if (r.status !== 200 || !Array.isArray(r.json)) throw new Error("Listing chats failed (" + r.status + ")" + (r.status === 403 ? " – the token needs write access to " + BK_REPO : ""));
+    return r.json;
+  }
+  async function csPut(repo, name, text, msg) {
+    const r = await gh("PUT", "/repos/" + repo + "/contents/chats/" + encodeURIComponent(name), { message: "chat sync: " + msg, content: utf8ToB64(text) });
+    if (r.status === 422) return true;
+    if (r.status !== 200 && r.status !== 201) throw new Error("Upload failed (" + r.status + ")" + (r.status === 403 ? " – the token cannot write to " + BK_REPO : ""));
+    return true;
+  }
+  function csTomb(id) {
+    if (!id) return;
+    settings.chatSyncTomb = settings.chatSyncTomb || {};
+    settings.chatSyncTomb[id] = Date.now();
+    if (settings.chatSync) {
+      saveStoreSoon();
+      csSoon(1500);
+    }
+  }
+  async function csSync(manual) {
+    if (csBusy) return;
+    if (!githubConn()) {
+      if (manual) csNote("Add a GitHub connection first: Settings > Connections (a token with repo scope).", false);
+      return;
+    }
+    if (!manual && anyRunning()) return;
+    csBusy = true;
+    renderChatSync(true);
+    let pulled = 0, pushed = 0, more = false;
+    try {
+      const repo = await csRepo();
+      const files = await csList(repo);
+      const remote = {};
+      for (const f of files) {
+        const m = /^(.+)__(\d+)\.json$/.exec(f && f.name || "");
+        if (!m) continue;
+        const id = m[1], st = +m[2];
+        if (!remote[id] || st > remote[id].st) remote[id] = { st, name: f.name, sha: f.sha };
+      }
+      const tombAll = settings.chatSyncTomb || {};
+      const want = Object.keys(remote).filter((id) => !isRunning(id) && remote[id].st > Math.max(chats[id] ? csStamp(chats[id]) : 0, +tombAll[id] || 0));
+      want.sort((a, b) => remote[b].st - remote[a].st);
+      if (want.length > 15) more = true;
+      for (const id of want.slice(0, 15)) {
+        const r = await gh("GET", "/repos/" + repo + "/contents/chats/" + encodeURIComponent(remote[id].name), null, "application/vnd.github.raw");
+        if (r.status !== 200) continue;
+        let o = null;
+        try {
+          o = JSON.parse(r.text);
+        } catch {
+          continue;
+        }
+        if (!o || String(o.id) !== id || +o.stamp !== remote[id].st) continue;
+        if (o.deleted) {
+          if (chats[id]) {
+            delete chats[id];
+            if (current === id) current = null;
+          }
+          settings.chatSyncTomb = settings.chatSyncTomb || {};
+          settings.chatSyncTomb[id] = remote[id].st;
+        } else if (o.chat && typeof o.chat === "object") {
+          if (settings.chatSyncTomb && settings.chatSyncTomb[id]) delete settings.chatSyncTomb[id];
+          const c2 = Object.assign({}, o.chat, { id, updated: remote[id].st });
+          delete c2.running;
+          delete c2.stopRequested;
+          delete c2.interrupted;
+          chats[id] = c2;
+        }
+        pulled++;
+      }
+      if (pulled) {
+        saveChats();
+        render();
+        renderHistory();
+        if (typeof renderProjectChip === "function") renderProjectChip();
+      }
+      const tomb = settings.chatSyncTomb || {};
+      for (const id of Object.keys(tomb)) {
+        const ts = +tomb[id] || 0;
+        if (!ts || remote[id] && remote[id].st >= ts) continue;
+        if (chats[id] && csStamp(chats[id]) > ts) {
+          delete tomb[id];
+          continue;
+        }
+        if (isRunning(id)) continue;
+        await csPut(repo, id + "__" + ts + ".json", JSON.stringify({ id, stamp: ts, deleted: true }), "delete " + id);
+        pushed++;
+        const oldT = remote[id];
+        if (oldT && oldT.st < ts && oldT.sha)
+          await gh("DELETE", "/repos/" + repo + "/contents/chats/" + encodeURIComponent(oldT.name), { message: "chat sync: drop old copy of " + id, sha: oldT.sha });
+      }
+      settings.chatSyncTomb = tomb;
+      const ids = Object.keys(chats).filter((id) => !isRunning(id) && csStamp(chats[id]) > ((remote[id] || {}).st || 0));
+      ids.sort((a, b) => csStamp(chats[b]) - csStamp(chats[a]));
+      if (ids.length > 6) more = true;
+      for (const id of ids.slice(0, 6)) {
+        const st = csStamp(chats[id]);
+        const body = JSON.stringify({ id, stamp: st, chat: slimChats({ [id]: chats[id] }).chats[id] });
+        if (body.length > CS_BIG) {
+          csLog("skip big chat", id);
+          continue;
+        }
+        await csPut(repo, id + "__" + st + ".json", body, String(chats[id].title || id).slice(0, 60));
+        pushed++;
+        const old = remote[id];
+        if (old && old.st < st && old.sha)
+          await gh("DELETE", "/repos/" + repo + "/contents/chats/" + encodeURIComponent(old.name), { message: "chat sync: drop old copy of " + id, sha: old.sha });
+      }
+      settings.chatSyncAt = Date.now();
+      settings.chatSyncErr = "";
+      csLast = { pulled, pushed };
+      csLog("sync", "pulled " + pulled + " pushed " + pushed);
+      if (more && settings.chatSync) csSoon(4e3);
+    } catch (err) {
+      settings.chatSyncErr = err && err.message || String(err);
+      csLog("error", settings.chatSyncErr);
+    } finally {
+      csBusy = false;
+      saveStoreSoon();
+      renderChatSync();
+    }
+  }
+  function csSoon(ms) {
+    if (!settings.chatSync) return;
+    clearTimeout(csTimer);
+    csTimer = setTimeout(() => {
+      csTimer = null;
+      if (settings.chatSync && !anyRunning()) csSync(false);
+    }, ms || 2500);
+  }
+  function startChatSync() {
+    clearInterval(csInt);
+    csInt = setInterval(() => {
+      if (settings.chatSync && !anyRunning() && document.visibilityState !== "hidden") csSync(false);
+    }, 9e4);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && settings.chatSync) csSoon(1200);
+    });
+    if (settings.chatSync) csSoon(4e3);
+    renderChatSync();
   }
   var updateInfo = null;
   async function helperCall(action, body = {}) {
@@ -4852,6 +5060,7 @@ ${text}
       $("s-" + f).value = settings[f] ?? "";
     });
     renderConnections();
+    renderChatSync();
     renderMemories();
     renderUsage();
     renderProjectSettings();
@@ -5755,6 +5964,7 @@ Fix the code and call create_3d_model again.`;
         $("s-clear").textContent = "Tap again to delete ALL chats";
         return;
       }
+      for (const id of Object.keys(chats)) csTomb(id);
       chats = {};
       current = null;
       saveChats();
@@ -5776,6 +5986,7 @@ Fix the code and call create_3d_model again.`;
           setStatus("That chat is still working. Stop it first.");
           return;
         }
+        csTomb(del.dataset.del);
         delete chats[del.dataset.del];
         if (current === del.dataset.del) current = null;
         saveChats();
@@ -5997,5 +6208,6 @@ Fix the code and call create_3d_model again.`;
     }, 2e4);
     startCreditWatch();
     startTaskWatch();
+    startChatSync();
   })();
 })();
