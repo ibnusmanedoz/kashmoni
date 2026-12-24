@@ -125,6 +125,14 @@ Known problems
   `git fetch` and check `origin/main` before editing.
 - `:app` cannot be built in Termux (no Android SDK); only CI verifies the app module.
 
+Decided against (2026-12-24)
+- **PWA / browser build: no.** Kash does not want Kash Moni on an iPhone; the Android APK + PC
+  extension cover both devices. `web/` stays the WebView asset folder — do not add a manifest or
+  service worker, and do not make the helper serve the UI to a browser.
+- **Permission deny/allow rules and checkpoints/rewind: no.** He wants the assistant to keep full
+  permission with no extra prompts, and fixes a bad edit by asking for the change instead of
+  restoring a snapshot.
+
 Next steps
 - Device check of the new document viewer (build 54 + helper 1.6.1): docx/xlsx/pptx/odp/ods/doc/rtf
   previews, Close/Share/Download/page pill/pinch zoom, "Open in another app" on a failing file.
