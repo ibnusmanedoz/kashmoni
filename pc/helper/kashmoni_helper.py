@@ -35,12 +35,12 @@ import threading
 import time
 import uuid
 import zipfile
-from html import unescape
+from html import unescape, escape as h_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
@@ -64,7 +64,7 @@ MAX_OUTPUT = 60000          # characters of command output sent back to the AI (
                             # only ~8k in the prompt and saves the rest to ~/.kashmoni/tool-logs)
 MAX_READ = 200000           # max characters returned when reading a file
 SKIP_IN_ZIP = {"node_modules", ".venv", "venv", "__pycache__", ".git", ".next",
-               ".cache", ".gradle", "build", "dist", ".pytest_cache", "_zips", "_logs"}
+               ".cache", ".gradle", "build", "dist", ".pytest_cache", "_zips", "_logs", ".kashmoni"}
 KEEP_BUILD_DIRS = False     # set True to include build/ and dist/ in zips
 
 WORKSPACE = DEFAULT_WORKSPACE
@@ -2559,7 +2559,291 @@ def act_phone(d):
     raise ValueError("op must be one of: notifications, clipboard_get, clipboard_set, notify, battery, toast")
 
 
+# ------------------------------------------------------------------ repo map + diff view
+# repo_map: a cheap index of a project (files + their top-level symbols), cached by
+# mtime+size so a second run only re-reads the files that changed.
+MAP_CACHE = Path.home() / ".kashmoni" / "map-cache"
+MAP_MAX_FILES = 4000
+MAP_MAX_BYTES = 300000
+MAP_SKIP = SKIP_IN_ZIP | {"vendor", "Pods", ".dart_tool", "coverage", "out", "target", "obj",
+                          ".idea", ".vscode", ".mypy_cache", ".ruff_cache", ".tox", "site-packages",
+                          ".parcel-cache", ".turbo", ".svelte-kit", ".kashmoni", "_zips", "_logs"}
+MAP_EXT = {".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".tsx": "js",
+           ".py": "py", ".java": "jvm", ".kt": "jvm", ".kts": "jvm", ".c": "c", ".h": "c",
+           ".cc": "c", ".cpp": "c", ".hpp": "c", ".ino": "c", ".cs": "cs", ".go": "go",
+           ".swift": "swift", ".dart": "dart", ".rs": "rust", ".rb": "rb", ".php": "php",
+           ".sh": "sh", ".md": "md"}
+MAP_STOP = {"if", "for", "while", "switch", "catch", "else", "do", "try", "function", "return",
+            "with", "new", "this", "self", "sizeof", "assert", "elif", "except", "case", "when",
+            "loop", "match", "using", "defer", "guard", "await", "typeof", "delete", "and", "or"}
+MAP_RULES = {
+    "js": [(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)", "f"),
+           (r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([\w$]+)", "c"),
+           (r"^\s*(?:export\s+)?const\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>", "f"),
+           (r"^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=", "v"),
+           (r"^\s+(?:static\s+)?(?:async\s+)?([\w$]+)\s*\([^)]*\)\s*\{\s*$", "m")],
+    "py": [(r"^\s*(?:async\s+)?def\s+(\w+)", "f"), (r"^\s*class\s+(\w+)", "c")],
+    "jvm": [(r"^\s*(?:(?:public|private|protected|static|final|abstract|sealed|data|open|internal|suspend|override|synchronized)\s+)*(?:class|interface|enum|object|record)\s+(\w+)", "c"),
+            (r"^\s*(?:(?:public|private|protected|internal|override|suspend|open)\s+)*fun\s+(?:<[^>]*>\s*)?(?:\w+\.)?(\w+)", "f"),
+            (r"^\s*(?:(?:public|private|protected|internal|override|synchronized|static|final|abstract)\s+)+[\w<>\[\],.?]+\s+(\w+)\s*\(", "m")],
+    "c": [(r"^\s*(?:static\s+|inline\s+|extern\s+)*[A-Za-z_][\w\s\*]*?\b(\w+)\s*\([^;]*\)\s*\{", "f"),
+          (r"^\s*(?:typedef\s+)?(?:struct|enum|union)\s+(\w+)\s*\{", "c"),
+          (r"^\s*#define\s+(\w+)", "v")],
+    "cs": [(r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|partial)\s+)*(?:class|interface|struct|enum|record)\s+(\w+)", "c"),
+           (r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|async)\s+)+[\w<>\[\],.?]+\s+(\w+)\s*\(", "m")],
+    "go": [(r"^func\s+(?:\([^)]*\)\s*)?(\w+)", "f"), (r"^type\s+(\w+)", "c")],
+    "swift": [(r"^\s*(?:(?:public|private|internal|fileprivate|open|static|final|override|mutating)\s+)*(?:func|class|struct|enum|protocol)\s+(\w+)", "f")],
+    "dart": [(r"^\s*(?:abstract\s+|sealed\s+|base\s+)?(?:class|enum|mixin)\s+(\w+)", "c"),
+             (r"^\s*(?:static\s+)?(?:[\w<>?]+\s+)?(\w+)\s*\([^)]*\)\s*(?:async\s*)?\{", "f")],
+    "rust": [(r"^\s*(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+(\w+)", "f")],
+    "rb": [(r"^\s*(?:def\s+(?:self\.)?(\w+)|class\s+(\w+)|module\s+(\w+))", "f")],
+    "php": [(r"^\s*(?:(?:public|private|protected|static)\s+)*(?:function\s+(\w+)|class\s+(\w+))", "f")],
+    "sh": [(r"^\s*(?:function\s+)?([\w-]+)\s*\(\)\s*\{", "f")],
+    "md": [(r"^#{1,3}\s+(.+)", "h")],
+}
+MAP_COMPILED = {k: [(re.compile(r), t) for r, t in v] for k, v in MAP_RULES.items()}
+
+
+def _map_syms(text, lang):
+    """[(line, kind, name)] for the top-level symbols of one file."""
+    rules = MAP_COMPILED.get(lang) or []
+    out, seen = [], set()
+    for i, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if not s or len(line) > 400:
+            continue
+        if s.startswith(("//", "*", "# ")) or (s.startswith("#") and lang != "c"):
+            continue
+        for rx, kind in rules:
+            m = rx.match(line)
+            if not m:
+                continue
+            name = " ".join((m.group(1) or "").split())[:70]
+            if (not name or name in MAP_STOP or len(name) < 2) or (kind != "h" and name in seen):
+                break
+            if kind != "h":
+                seen.add(name)
+            out.append([i, kind, name])
+            break
+    return out
+
+
+def _map_display(f):
+    syms = f.get("s") or []
+    names = [x[2] for x in syms][:16]
+    more = len(syms) - len(names)
+    return (" " + " ".join(names) + (f" +{more}" if more > 0 else "")) if names else ""
+
+
+def act_map(d):
+    """Index a project folder: every file with its line count and top-level symbols."""
+    try:
+        root = safe_path(d.get("path", ""), must_exist=True)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    want_file = str(d.get("file") or "").strip().replace("\\", "/").lstrip("./")
+    if root.is_file():
+        try:
+            want_file = str(root.relative_to(WORKSPACE.resolve())).replace(os.sep, "/")
+        except Exception:
+            return {"ok": False, "error": "that file is outside the workspace"}
+        root = root.parent
+    if not root.is_dir():
+        return {"ok": False, "error": "not a folder"}
+    try:
+        MAP_CACHE.mkdir(parents=True, exist_ok=True)
+        cf = MAP_CACHE / (hashlib.sha1(str(root).encode()).hexdigest()[:16] + ".json")
+        cache = {}
+        if cf.exists() and not d.get("refresh"):
+            cache = (json.loads(cf.read_text()) or {}).get("files", {})
+    except Exception:
+        cf, cache = None, {}
+    files, changed, total_lines = {}, 0, 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(x for x in dirnames if x not in MAP_SKIP)
+        for name in sorted(filenames):
+            fp = Path(dirpath) / name
+            try:
+                st = fp.stat()
+            except OSError:
+                continue
+            rel = str(fp.relative_to(root)).replace(os.sep, "/")
+            sig = f"{st.st_mtime_ns}:{st.st_size}"
+            old = cache.get(rel)
+            if old and old.get("sig") == sig:
+                files[rel] = old
+                continue
+            changed += 1
+            lang = MAP_EXT.get(fp.suffix.lower(), "")
+            if name.endswith((".bundle.js", ".min.js", ".min.css", ".map")):
+                files[rel] = {"sig": sig, "lang": "", "n": 0, "s": [], "gen": True}
+                continue
+            if st.st_size > MAP_MAX_BYTES:
+                files[rel] = {"sig": sig, "lang": lang, "n": 0, "s": [], "big": True}
+                continue
+            try:
+                text = fp.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            if "\x00" in text[:2000]:
+                files[rel] = {"sig": sig, "lang": "", "n": 0, "s": [], "big": True}
+                continue
+            files[rel] = {"sig": sig, "lang": lang, "n": text.count("\n") + 1,
+                          "s": _map_syms(text, lang) if lang else []}
+            if len(files) >= MAP_MAX_FILES:
+                break
+        if len(files) >= MAP_MAX_FILES:
+            break
+    if cf is not None:
+        try:
+            cf.write_text(json.dumps({"root": str(root), "files": files}, ensure_ascii=False))
+        except Exception:
+            pass
+    for f in files.values():
+        total_lines += f.get("n") or 0
+    if want_file:
+        f = files.get(want_file)
+        if not f:
+            return {"ok": False, "error": f"{want_file} is not in the map (wrong path, skipped folder or binary file)"}
+        out = [f"{want_file}  ({f.get('n') or 0} lines)"]
+        for ln, kind, nm in f.get("s") or []:
+            out.append(f"  {ln:5}  {nm}")
+        if not f.get("s"):
+            out.append("  (no symbols found - data file, binary or too large)")
+        return {"ok": True, "file": want_file, "files": len(files), "changed": changed, "text": "\n".join(out)}
+    rows = [f"{rel} {files[rel].get('n') or 0}L"
+            + (" [generated]" if files[rel].get("gen") else " [binary/big, not parsed]" if files[rel].get("big") else "")
+            + _map_display(files[rel]) for rel in sorted(files)]
+    res = {"ok": True, "root": rel_to_ws(root), "files": len(files), "lines": total_lines, "changed": changed,
+           "note": f"format: path <lines>L then the top-level symbols; {len(files)} files, {changed} re-read since last run",
+           "text": "\n".join(rows)}
+    if d.get("write"):
+        md, cur = [f"# Repo map - {root.name}", "",
+                   f"{len(files)} files, {total_lines} lines. Built by Kash Moni.", ""], None
+        for rel in sorted(files):
+            top = rel.rsplit("/", 1)[0] if "/" in rel else "."
+            if top != cur:
+                cur = top
+                md += [f"## {cur}/", ""]
+            f = files[rel]
+            md.append(f"- `{rel.rsplit('/', 1)[-1]}` ({f.get('n') or 0}L) -{_map_display(f)}".rstrip(" -"))
+        try:
+            out_p = root / "REPO-MAP.md"
+            out_p.write_text("\n".join(md) + "\n", encoding="utf-8")
+            res["md"] = rel_to_ws(out_p)
+        except Exception as e:
+            res["md_error"] = str(e)
+    return res
+
+
+def _git_out(top, *args, limit=200000):
+    try:
+        r = subprocess.run(["git", "-C", str(top), "--no-pager", *args], capture_output=True,
+                           text=True, errors="replace", timeout=40)
+        return (r.stdout or "")[:limit]
+    except Exception:
+        return ""
+
+
+def act_diff(d):
+    """Diff view: uncommitted changes in a project as text + a colour-coded HTML page."""
+    try:
+        root = safe_path(d.get("path", ""), must_exist=True)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    if root.is_file():
+        root = root.parent
+    top_s = _git_out(root, "rev-parse", "--show-toplevel").strip()
+    if not top_s:
+        return {"ok": False, "error": f"{rel_to_ws(root)} is not a git repository, so there is no diff to show "
+                                      "(use repo_map / read_file to review instead)."}
+    top = Path(top_s)
+    only = str(d.get("file") or "").strip()
+    spec = ["--", only] if only else []
+    status = _git_out(top, "status", "--porcelain=v1", "-uall", *spec, limit=8000).rstrip()
+    if not status:
+        log = _git_out(top, "log", "--oneline", "-8").strip()
+        return {"ok": True, "repo": top.name, "clean": True,
+                "text": f"Working tree clean in {top.name} - nothing uncommitted.\nRecent commits:\n{log}"}
+    stat_a = _git_out(top, "diff", "--stat", *spec).strip()
+    stat_b = _git_out(top, "diff", "--cached", "--stat", *spec).strip()
+    diff_a = _git_out(top, "diff", "--no-color", "-U3", *spec, limit=400000).strip()
+    diff_b = _git_out(top, "diff", "--cached", "--no-color", "-U3", *spec, limit=400000).strip()
+    extra, extra_stat = [], []
+    for np_ in [l[3:].strip().strip('"') for l in status.splitlines() if l.startswith("?? ")][:4]:
+        fp = top / np_
+        if not fp.is_file():
+            continue
+        try:
+            txt = fp.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        if "\x00" in txt[:2000]:
+            continue
+        ls = txt.splitlines()
+        show = ls[:400]
+        extra.append(f"diff --git a/{np_} b/{np_}\nnew file mode 100644\n--- /dev/null\n+++ b/{np_}\n"
+                     f"@@ -0,0 +1,{len(show)} @@\n" + "\n".join("+" + x for x in show)
+                     + (f"\n... [{len(ls) - 400} more lines]" if len(ls) > 400 else ""))
+        extra_stat.append(f" {np_} | {len(ls)} ++ (new, untracked)")
+    stat_txt = "\n".join(x for x in (stat_a, stat_b, "\n".join(extra_stat)) if x)
+    diff_txt = "\n".join(x for x in (diff_a, diff_b, "\n".join(extra)) if x)
+    branch = _git_out(top, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    nfiles = len(status.splitlines())
+    res = {"ok": True, "repo": top.name, "branch": branch, "changed": nfiles, "status": status, "stat": stat_txt,
+           "text": f"{nfiles} uncommitted file(s) in {top.name} (branch {branch or '?'})\n\n{status}\n\n{stat_txt}\n\n{diff_txt}"}
+    try:                                          # colour-coded page for the preview pane
+        rows = []
+        for line in diff_txt[:500000].splitlines():
+            if line.startswith("diff --git") or line.startswith("new file mode") or line.startswith("index "):
+                cls = "file"
+            elif line.startswith(("+++ ", "--- ", "\\ ")):
+                cls = "meta"
+            elif line.startswith("@@"):
+                cls = "hunk"
+            elif line.startswith("+"):
+                cls = "add"
+            elif line.startswith("-"):
+                cls = "del"
+            else:
+                cls = "ctx"
+            rows.append(f'<div class="{cls}">{h_escape(line) or " "}</div>')
+        st_rows = "".join(f"<div class=\"ctx\"><b>{h_escape(l[:2])}</b> {h_escape(l[3:])}</div>"
+                          for l in status.splitlines())
+        page = ("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
+                "content=\"width=device-width,initial-scale=1\"><title>Diff - " + h_escape(top.name) + "</title>"
+                "<style>body{margin:0;background:#0d1117;color:#c9d1d9;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace}"
+                ".bar{padding:10px 14px;background:#161b22;border-bottom:1px solid #30363d;font-family:system-ui,sans-serif;font-size:13px}"
+                ".bar b{color:#f0f6fc}.sec{padding:8px 14px;color:#8b949e;background:#11151c;border-bottom:1px solid #21262d}"
+                "pre{margin:0}.d{padding:0 14px}div{white-space:pre-wrap;word-break:break-word;padding:0 6px}"
+                ".add{background:rgba(46,160,67,.18);color:#7ee787}.del{background:rgba(248,81,73,.18);color:#ffa198}"
+                ".hunk{color:#79c0ff;background:rgba(56,139,253,.10);margin-top:6px}.file{color:#d2a8ff;margin-top:10px;border-top:1px solid #21262d}"
+                ".meta{color:#8b949e}.ctx{padding:0 6px}.warn{padding:10px 14px;color:#d29922;font-family:system-ui,sans-serif}</style></head><body>"
+                f'<div class="bar"><b>{h_escape(top.name)}</b> &middot; branch {h_escape(branch or "?")} &middot; {nfiles} changed file(s) &middot; '
+                f'{h_escape(time.strftime("%Y-%m-%d %H:%M"))}<br><span style="color:#7ee787">+ added</span> &nbsp; <span style="color:#ffa198">- removed</span>'
+                " &nbsp; <span style=\"color:#79c0ff\">hunk</span></div>"
+                f'<div class="sec">git status</div><div class="d">{st_rows}</div>'
+                + (f'<div class="sec">diffstat</div><div class="d">{h_escape(stat_txt)}</div>' if stat_txt else "")
+                + f'<div class="sec">diff</div><div class="d">{"".join(rows)}</div>'
+                + ('<div class="warn">Untracked files after the first 4 are not shown.</div>' if len(extra) >= 4 else "")
+                + "</body></html>")
+        out_dir = WORKSPACE / ".kashmoni"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_p = out_dir / ("diff-" + time.strftime("%Y%m%d-%H%M%S") + ".html")
+        out_p.write_text(page, encoding="utf-8")
+        for old in sorted(out_dir.glob("diff-*.html"))[:-8]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        res["html"] = rel_to_ws(out_p)
+    except Exception as e:
+        res["html_error"] = f"{type(e).__name__}: {e}"
+    return res
+
+
 ACTIONS = {
+    "map": act_map, "diff": act_diff,
     "phone": act_phone,
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,

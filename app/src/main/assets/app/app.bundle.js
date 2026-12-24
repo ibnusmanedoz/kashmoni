@@ -231,6 +231,16 @@
     fn("preview_document", "Open a document in a visual preview the user can look at (PDF pages as images, Word/Excel/PowerPoint text, CSV tables, Markdown, code, images, zip listings) and return its text so you can read it. Call this after you create a document, and whenever the user asks to preview, show or open a file.", {
       path: { type: "string", description: 'File path inside the workspace, e.g. "invoice.pdf" or "reports/q3.xlsx".' }
     }, ["path"]),
+    fn("repo_map", "Repo index: one line per file in a project folder - path, line count and its top-level functions, classes and constants. Cached by file mtime, so a re-run after edits only re-reads the files that changed and costs almost nothing. Use this instead of listing and grepping folders one by one. Pass `file` for one file's outline with line numbers, `path` to index a sub-folder, `write` to save REPO-MAP.md in the project.", {
+      path: { type: "string", description: 'Project folder inside the workspace, e.g. "my-app" (default: workspace root).' },
+      file: { type: "string", description: 'Optional: outline a single file with line numbers, e.g. "my-app/src/app.js".' },
+      refresh: { type: "boolean", description: "Ignore the cache and re-read every file." },
+      write: { type: "boolean", description: "Also write REPO-MAP.md into the project folder." }
+    }),
+    fn("show_diff", "Diff view: show the user a colour-coded, line-by-line review of uncommitted changes in a project (git status, diffstat and the full diff, untracked files included) in the preview pane, and return the diff as text. Call it before saying a change is finished, so the user can review every line instead of trusting a description.", {
+      path: { type: "string", description: "Project folder inside the workspace." },
+      file: { type: "string", description: 'Optional: only this file, e.g. "my-app/src/app.js".' }
+    }),
     fn("delete_path", "Delete a file or folder in the workspace.", { path: { type: "string" } }, ["path"]),
     fn("start_process", "Start a long-running command in the background (dev server, watcher). Returns the first log lines.", {
       command: { type: "string" },
@@ -932,6 +942,30 @@ ${args.command}
         return clip(await helper(ctx, "read", args), 3e4);
       case "list_files":
         return clip(await helper(ctx, "list", { path: args.path || "", depth: args.depth || 3 }));
+      case "repo_map": {
+        const r = await helper(ctx, "map", { path: args.path || "", file: args.file || "", refresh: !!args.refresh, write: !!args.write });
+        if (!r || !r.ok) return `Error: ${r && r.error || "could not build the repo map"}`;
+        return clip((r.note ? r.note + "\n" : "") + (r.md ? `Saved ${r.md}
+` : "") + String(r.text || ""), 24e3);
+      }
+      case "show_diff": {
+        const r = await helper(ctx, "diff", { path: args.path || "", file: args.file || "" });
+        if (!r || !r.ok) return `Error: ${r && r.error || "could not build the diff"}`;
+        if (r.clean || !r.html) return clip(String(r.text || "No changes."), 12e3);
+        const head = `Diff of ${r.repo} (branch ${r.branch || "?"}), ${r.changed || 0} changed file(s) — shown to the user in the preview pane.`;
+        const p = await helper(ctx, "preview", { path: r.html });
+        const body = String(r.text || "");
+        if (!p || !p.ok) return clip(`${head}
+(${r.html_error || p && p.error || "preview failed"})
+
+${body}`, 12e3);
+        return {
+          text: clip(`${head}
+
+${body}`, 12e3),
+          artifact: { kind: "doc", url: p.url, path: r.html, title: `Diff — ${r.repo} (${r.changed || 0} file${r.changed === 1 ? "" : "s"})`, fileKind: "html", pages: 0, size: p.size || 0 }
+        };
+      }
       case "preview_document": {
         const r = await helper(ctx, "preview", { path: args.path });
         if (!r || !r.ok) return `Error: ${r && r.error || "could not build the preview"}`;
@@ -2741,6 +2775,10 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
         return `Reading ${cut(a.path, 40)}`;
       case "list_files":
         return "Looking through the files";
+      case "repo_map":
+        return `Indexing ${cut(a.path || "the workspace", 30)}`;
+      case "show_diff":
+        return `Showing the diff of ${cut(a.path || "the workspace", 30)}`;
       case "delete_path":
         return `Deleting ${cut(a.path, 40)}`;
       case "start_process":

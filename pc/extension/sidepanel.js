@@ -451,6 +451,8 @@ function stepLabel(name, a = {}) {
     case "edit_file": return `Editing ${cut(a.path, 40)}`;
     case "read_file": return `Reading ${cut(a.path, 40)}`;
     case "list_files": return "Looking through the files";
+    case "repo_map": return `Indexing ${cut(a.path || "the workspace", 30)}`;
+    case "show_diff": return `Showing the diff of ${cut(a.path || "the workspace", 30)}`;
     case "delete_path": return `Deleting ${cut(a.path, 40)}`;
     case "start_process": return `Starting ${a.name || "server"}`;
     case "process_logs": return "Checking the server output";
