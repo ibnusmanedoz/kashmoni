@@ -186,6 +186,19 @@ export const native = {
     bridge().saveState(json);
   },
   toast(msg) { try { bridge().toast(String(msg)); } catch { /* ignore */ } },
+  // Native "task finished" notification (its own channel, tap = open the app). False on older app builds.
+  notify(title, body, tag) {
+    try {
+      const b = bridge();
+      if (b && typeof b.notifyDone === "function") { b.notifyDone(String(title || "Kash Moni"), String(body || ""), String(tag || "")); return true; }
+    } catch { /* ignore */ }
+    return false;
+  },
+  // True while the app's screen is in front of the user (false when minimised or the screen is off).
+  isForeground() {
+    try { const b = bridge(); if (b && typeof b.isForeground === "function") return !!b.isForeground(); } catch { /* ignore */ }
+    return document.visibilityState === "visible";
+  },
   // Full-screen native document viewer (pinch zoom, Save, Share). Returns false on an older app build.
   openPreview(url, title) {
     try {

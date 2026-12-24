@@ -37,6 +37,8 @@ const PLATFORM = {
   // in-app voice typing (Android SpeechRecognizer, live words, no Google popup)
   voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
   screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
+  notify: (title, body, tag) => native.notify(title, body, tag), // "task finished" notification
+  visible: () => native.isForeground(), // true while the app's screen is in front of the user
 };
 // Called from Java when the app goes to the background: write a pending change right now.
 window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
@@ -76,7 +78,7 @@ rep('''  customInstructions: "",
   connections: [],''', '''  customInstructions: "",
   connections: [],
   homeUrl: "https://www.google.com",''')
-rep('''const FIELDS = ["comparePrices", "theme", "whisperModel",''', '''const FIELDS = ["comparePrices", "theme", "homeUrl", "whisperModel",''')
+rep('''const FIELDS = ["comparePrices", "notify", "theme", "whisperModel",''', '''const FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "whisperModel",''')
 rep('''function wire() {''', '''function copyText(t) {
   const ta = document.createElement("textarea");
   ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";

@@ -119,6 +119,7 @@ public class MainActivity extends Activity {
     private static final int PICK_FILES = 42;
     private static final int VOICE = 43;
     private static final int MIC_PERMISSION = 44;
+    private static volatile boolean appForeground = false; // screen in front of the user (see onResume/onPause)
     // in-app voice typing (no Google popup)
     private SpeechRecognizer recognizer;
     private boolean voiceActive = false;
@@ -601,8 +602,28 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        appForeground = true;
+    }
+
+    /** Android 13+: a "task finished" notice needs POST_NOTIFICATIONS. Ask when a task starts (twice at most). */
+    private void askNotifyPermission() {
+        try {
+            if (Build.VERSION.SDK_INT < 33) return;
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+            android.content.SharedPreferences p = getSharedPreferences("kashmoni", MODE_PRIVATE);
+            int n = p.getInt("notifyAsked", 0);
+            if (n >= 2) return;
+            p.edit().putInt("notifyAsked", n + 1).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, Notifier.PERMISSION_REQ);
+        } catch (Throwable ignored) { }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        appForeground = false;
         CookieManager.getInstance().flush(); // save logins right away
         // Write a chat change that is still waiting on the JS debounce timer: the system may kill
         // this process while we sit in the background, and that timer would never fire.
@@ -1277,9 +1298,22 @@ public class MainActivity extends Activity {
         /** A task started/finished: keep the app alive in the background while it runs. */
         @JavascriptInterface
         public void taskBusy(boolean busy) {
-            if (busy) KeepAliveService.start(MainActivity.this);
+            if (busy) {
+                KeepAliveService.start(MainActivity.this);
+                ui.post(() -> askNotifyPermission());
+            }
             else KeepAliveService.stop(MainActivity.this);
         }
+
+        /** "Task finished" notice (JS: native.notify). Silent no-op when notifications are not allowed. */
+        @JavascriptInterface
+        public void notifyDone(String title, String body, String tag) {
+            Notifier.done(getApplicationContext(), title, body, tag);
+        }
+
+        /** True while the screen is in front of the user, so JS can skip a notice it does not need. */
+        @JavascriptInterface
+        public boolean isForeground() { return appForeground; }
 
         @JavascriptInterface
         public int appBuild() {

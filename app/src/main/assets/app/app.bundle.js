@@ -1858,6 +1858,27 @@ ${lines.join("\n").slice(0, 6e4)}`;
       } catch {
       }
     },
+    // Native "task finished" notification (its own channel, tap = open the app). False on older app builds.
+    notify(title, body, tag) {
+      try {
+        const b = bridge();
+        if (b && typeof b.notifyDone === "function") {
+          b.notifyDone(String(title || "Kash Moni"), String(body || ""), String(tag || ""));
+          return true;
+        }
+      } catch {
+      }
+      return false;
+    },
+    // True while the app's screen is in front of the user (false when minimised or the screen is off).
+    isForeground() {
+      try {
+        const b = bridge();
+        if (b && typeof b.isForeground === "function") return !!b.isForeground();
+      } catch {
+      }
+      return document.visibilityState === "visible";
+    },
     // Full-screen native document viewer (pinch zoom, Save, Share). Returns false on an older app build.
     openPreview(url, title) {
       try {
@@ -2209,7 +2230,11 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       const r = await native.browser("screenshot");
       if (r.error) throw new Error(r.error);
       return r.dataUrl;
-    }
+    },
+    notify: (title, body, tag) => native.notify(title, body, tag),
+    // "task finished" notification
+    visible: () => native.isForeground()
+    // true while the app's screen is in front of the user
   };
   window.KMFlush = () => {
     try {
@@ -2292,6 +2317,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     // home screen tab (Chat / Code)
     projects: [],
     activeProject: "",
+    notify: "away",
+    // task-finished notification: "away" (only when not looking) | "always" | "off"
     usage: { days: {} }
   };
   var settings = { ...DEFAULTS };
@@ -3426,6 +3453,34 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       if (row) row.textContent = liveStatus;
     }
   }
+  function noteSnippet(md, n = 200) {
+    return String(md || "").replace(/```[\s\S]*?```/g, " [code] ").replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/https?:\/\/\S+/g, "").replace(/[#*_>|~]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+  }
+  function notifyWanted() {
+    const mode = settings.notify || "away";
+    if (mode === "off") return false;
+    if (mode === "always") return true;
+    let seen = true;
+    try {
+      seen = PLATFORM.visible ? !!PLATFORM.visible() : document.visibilityState === "visible";
+    } catch {
+    }
+    return !seen;
+  }
+  function notifyEnded(c, err) {
+    try {
+      if (!PLATFORM.notify || !notifyWanted()) return;
+      const chatId = c.id || "";
+      const tag = "km-" + String(chatId).replace(/[^a-zA-Z0-9_-]/g, "").slice(-20);
+      if (err) {
+        PLATFORM.notify("⚠️ Kash Moni hit a problem", `${c.title || "Task"}: ${noteSnippet(err, 180)}`, tag, chatId);
+        return;
+      }
+      const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
+      PLATFORM.notify("✅ " + (c.title || "Kash Moni"), noteSnippet(last && last.content, 200) || "Task finished", tag, chatId);
+    } catch {
+    }
+  }
   function confirmAction(text, chatId) {
     return new Promise((resolve) => {
       const run = chatId ? runOf(chatId) : null;
@@ -3440,6 +3495,10 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       $("confirm-text").innerHTML = renderMarkdown(text);
       $("confirm-bar").classList.remove("hidden");
       setStatus("Waiting for your OK…");
+      try {
+        if (PLATFORM.notify && notifyWanted()) PLATFORM.notify("❓ Kash Moni needs your OK", noteSnippet(text, 180), "km-ask", chatId || "");
+      } catch {
+      }
       const done = (v) => {
         $("confirm-bar").classList.add("hidden");
         $("confirm-yes").onclick = $("confirm-no").onclick = null;
@@ -3588,6 +3647,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     if (firstRun && PLATFORM.busy) PLATFORM.busy(true);
     await checkHelper();
     let nextWarn = Number(settings.taskWarn) || 0;
+    let outcome = "done", errMsg = "";
     try {
       await runAgent(c, settings, model, helperOk, run.ctrl.signal, {
         onUpdate: () => {
@@ -3644,10 +3704,13 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       }
     } catch (e) {
       if (e.name === "AbortError") {
+        outcome = "stopped";
         c.messages.push({ role: "error", content: "Stopped." });
         setStatus("Stopped", c.id);
       } else {
-        c.messages.push({ role: "error", content: e.message || String(e) });
+        outcome = "error";
+        errMsg = e.message || String(e);
+        c.messages.push({ role: "error", content: errMsg });
         setStatus("Error", c.id);
       }
     } finally {
@@ -3669,6 +3732,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       saveChats();
       csSoon(2500);
       refreshCredit(false);
+      if (outcome !== "stopped") notifyEnded(c, outcome === "error" ? errMsg : "");
     }
   }
   var dayKey = (d = /* @__PURE__ */ new Date()) => d.toISOString().slice(0, 10);
@@ -5054,7 +5118,7 @@ ${text}
     setTimeout(taskTick, 5e3);
   }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
-  var FIELDS = ["comparePrices", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
+  var FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
   function openSettings() {
     FIELDS.forEach((f) => {
       $("s-" + f).value = settings[f] ?? "";
@@ -6191,6 +6255,14 @@ Fix the code and call create_3d_model again.`;
     if (PLATFORM.name === "android" && ic && ic.interrupted && Date.now() - (ic.updated || 0) < 12 * 60 * 60 * 1e3)
       setTimeout(() => resumeInterrupted(true), 1500);
     wire();
+    try {
+      if (PLATFORM.name === "extension" && chrome.runtime.onMessage) chrome.runtime.onMessage.addListener((msg) => {
+        if (msg && msg.kmOpenChat) {
+          if (chats[msg.kmOpenChat]) openChatById(msg.kmOpenChat);
+        }
+      });
+    } catch {
+    }
     initFullScreen();
     render();
     renderProjectChip();

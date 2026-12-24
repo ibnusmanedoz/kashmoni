@@ -28,6 +28,8 @@ const PLATFORM = {
   // in-app voice typing (Android SpeechRecognizer, live words, no Google popup)
   voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
   screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
+  notify: (title, body, tag) => native.notify(title, body, tag), // "task finished" notification
+  visible: () => native.isForeground(), // true while the app's screen is in front of the user
 };
 // Called from Java when the app goes to the background: write a pending change right now.
 window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
@@ -100,6 +102,7 @@ const DEFAULTS = {
   homeTab: "chat",              // home screen tab (Chat / Code)
   projects: [],
   activeProject: "",
+  notify: "away",               // task-finished notification: "away" (only when not looking) | "always" | "off"
   usage: { days: {} },
 };
 
@@ -1093,6 +1096,33 @@ function setStatus(t, chatId) {
   }
 }
 
+// ------------------------------------------------------------ notifications
+// One plain-text line from a markdown answer, for the notification body.
+function noteSnippet(md, n = 200) {
+  return String(md || "").replace(/```[\s\S]*?```/g, " [code] ").replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "").replace(/[#*_>|~]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+}
+// Should a system notification be shown right now? (Settings → Notifications)
+function notifyWanted() {
+  const mode = settings.notify || "away";
+  if (mode === "off") return false;
+  if (mode === "always") return true;
+  let seen = true;   // if in doubt, don't buzz
+  try { seen = PLATFORM.visible ? !!PLATFORM.visible() : document.visibilityState === "visible"; } catch { /* assume seen */ }
+  return !seen;
+}
+// Tell the user a task ended: err = "" for done, otherwise the error message. Never throws.
+function notifyEnded(c, err) {
+  try {
+    if (!PLATFORM.notify || !notifyWanted()) return;
+    const chatId = c.id || "";
+    const tag = "km-" + String(chatId).replace(/[^a-zA-Z0-9_-]/g, "").slice(-20);
+    if (err) { PLATFORM.notify("⚠️ Kash Moni hit a problem", `${c.title || "Task"}: ${noteSnippet(err, 180)}`, tag, chatId); return; }
+    const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
+    PLATFORM.notify("✅ " + (c.title || "Kash Moni"), noteSnippet(last && last.content, 200) || "Task finished", tag, chatId);
+  } catch { /* a notice must never break a task */ }
+}
+
 // ------------------------------------------------------------------ confirm
 function confirmAction(text, chatId) {
   return new Promise((resolve) => {
@@ -1103,6 +1133,8 @@ function confirmAction(text, chatId) {
     $("confirm-text").innerHTML = renderMarkdown(text);
     $("confirm-bar").classList.remove("hidden");
     setStatus("Waiting for your OK…");
+    // you are not looking at the app: say so in a system notification instead of waiting silently
+    try { if (PLATFORM.notify && notifyWanted()) PLATFORM.notify("❓ Kash Moni needs your OK", noteSnippet(text, 180), "km-ask", chatId || ""); } catch { /* ignore */ }
     const done = (v) => { $("confirm-bar").classList.add("hidden"); $("confirm-yes").onclick = $("confirm-no").onclick = null; resolve(v); };
     $("confirm-yes").onclick = () => done(true);
     $("confirm-no").onclick = () => done(false);
@@ -1227,6 +1259,7 @@ async function runChat(c) {
   if (firstRun && PLATFORM.busy) PLATFORM.busy(true);
   await checkHelper();
   let nextWarn = Number(settings.taskWarn) || 0;
+  let outcome = "done", errMsg = "";                 // for the task-finished notification (see notifyEnded)
   try {
     await runAgent(c, settings, model, helperOk, run.ctrl.signal, {
       onUpdate: () => { c.updated = Date.now(); run.at = Date.now(); if (current === c.id) render(); saveChats(); },
@@ -1260,8 +1293,8 @@ async function runChat(c) {
       if (last) speak(last.content);
     }
   } catch (e) {
-    if (e.name === "AbortError") { c.messages.push({ role: "error", content: "Stopped." }); setStatus("Stopped", c.id); }
-    else { c.messages.push({ role: "error", content: e.message || String(e) }); setStatus("Error", c.id); }
+    if (e.name === "AbortError") { outcome = "stopped"; c.messages.push({ role: "error", content: "Stopped." }); setStatus("Stopped", c.id); }
+    else { outcome = "error"; errMsg = e.message || String(e); c.messages.push({ role: "error", content: errMsg }); setStatus("Error", c.id); }
   } finally {
     fixDangling(c);
     run.draft = null;
@@ -1277,6 +1310,7 @@ async function runChat(c) {
     render(); saveChats();
     csSoon(2500);   // share the finished chat with the other device
     refreshCredit(false);
+    if (outcome !== "stopped") notifyEnded(c, outcome === "error" ? errMsg : "");   // stopped by you = nothing to announce
   }
 }
 
@@ -2369,7 +2403,7 @@ function startTaskWatch() {
 
 // ------------------------------------------------------------------ settings
 const NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
-const FIELDS = ["comparePrices", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
+const FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
 function openSettings() {
   FIELDS.forEach((f) => { $("s-" + f).value = settings[f] ?? ""; });
   renderConnections();
@@ -3120,6 +3154,12 @@ function wire() {
   if (PLATFORM.name === "android" && ic && ic.interrupted && Date.now() - (ic.updated || 0) < 12 * 60 * 60 * 1000)
     setTimeout(() => resumeInterrupted(true), 1500);
   wire();
+  // tapping a "task finished" notice on the desktop: jump to that chat (see background.js)
+  try {
+    if (PLATFORM.name === "extension" && chrome.runtime.onMessage) chrome.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.kmOpenChat) { if (chats[msg.kmOpenChat]) openChatById(msg.kmOpenChat); }
+    });
+  } catch { /* older build */ }
   initFullScreen();
   render();
   renderProjectChip();
