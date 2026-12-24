@@ -9,7 +9,7 @@ Check: `node --check` on changed .js, `python3 -m py_compile` for the helper, th
 Ship: commit + push → GitHub Actions builds the APK (~8 min). `VERSION`/versionCode come from the build number.
 
 Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI builds from main.
-Last shipped: build-72 (2026-12-24, commit a54f28b) — CI run 72 green; APK on the `build-72` release = rolling `latest`; PC extension manifest 1.5.1 (repo_map + show_diff), helper 1.7.2 already live in ~/kashmoni (service restarted)
+Last shipped: build-73 (2026-12-24, commit 364b197, CI run 73 green) — APK on the `build-73` release = rolling `latest`. Live on the PC: helper 1.7.3 (systemd unit restarted; usage.jsonl now filling), extension manifest 1.5.1 (needs a reload to pick up repo_map/show_diff).
 
 Recent changes (newest first)
 - 2026-12-24 (3): **Usage log fixed (helper 1.7.3).** `logUsage()` POSTed `/usage` but the helper had no such action, so `~/.kashmoni/usage.jsonl` never grew. Added `act_usage` (`USAGE_FILE`, 4 MB rotate to `usage.1.jsonl`) + `"usage"` in ACTIONS, and `tools/usage_report.py` (`--days`, `--by day|month|model|version|all`, `--ngn`, `--file`). Only the Python changed, so no extension bump (1.5.1) — but the helper must be restarted (and the phone needs the new build/helper copy). Tested on a throwaway HOME on port 8799: 2 records written, report table correct.
