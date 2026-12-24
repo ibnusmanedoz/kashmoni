@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.7.2"
+VERSION = "1.7.3"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
@@ -2842,8 +2842,42 @@ def act_diff(d):
     return res
 
 
+# ------------------------------------------------------------------ usage log
+# One JSON line per model call, appended by the app (logUsage in sidepanel.js
+# POSTs /usage). Lets spend be measured from a shell: tools/usage_report.py.
+USAGE_FILE = CONFIG_DIR / "usage.jsonl"
+USAGE_MAX = 4 * 1024 * 1024      # rotate to usage.1.jsonl past 4 MB
+
+
+def act_usage(d):
+    try:
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "v": str(d.get("v") or "")[:20],
+            "model": str(d.get("model") or "")[:80],
+            "in": int(d.get("in") or 0),
+            "out": int(d.get("out") or 0),
+            "cached": int(d.get("cached") or 0),
+            "cost": round(float(d.get("cost") or 0), 6),
+        }
+    except Exception:
+        return {"ok": False, "error": "bad usage record"}
+    try:
+        USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if USAGE_FILE.stat().st_size > USAGE_MAX:
+                USAGE_FILE.replace(USAGE_FILE.with_name("usage.1.jsonl"))
+        except FileNotFoundError:
+            pass
+        with USAGE_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    return {"ok": True}
+
+
 ACTIONS = {
-    "map": act_map, "diff": act_diff,
+    "map": act_map, "diff": act_diff, "usage": act_usage,
     "phone": act_phone,
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
