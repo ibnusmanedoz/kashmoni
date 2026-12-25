@@ -8,7 +8,7 @@
    - If there's no run in Actions, `.github` didn't upload. Click **Add file → Create new file**, name it `.github/workflows/main.yml`, paste in the contents of that file from the zip, and commit.
 
 ## 2. PC (Zorin)
-Remove anything left from the old installs. In **brave://extensions**, remove every old Kash Moni, then run:
+Remove anything left from the old installs. In your browser's extensions page (**chrome://extensions**, or brave://extensions / edge://extensions), remove every old Kash Moni, then run:
 ```bash
 sudo apt install -y git python3 nodejs npm
 rm -rf ~/kashmoni            # only if an old copy exists here
@@ -16,7 +16,7 @@ cd ~ && git clone https://github.com/ibnusmanedoz/kashmoni.git kashmoni
 cd ~/kashmoni/pc/helper && python3 kashmoni_helper.py
 ```
 Keep that terminal open. It prints the **token**.
-1. In Brave, go to **brave://extensions**, turn on **Developer mode**, click **Load unpacked**, and choose `~/kashmoni/pc/extension`.
+1. In your browser, go to **chrome://extensions** (Brave: **brave://extensions**), turn on **Developer mode**, click **Load unpacked**, and choose `~/kashmoni/pc/extension`.
 2. Click the **KM** icon (or press Alt+K), then go to ⚙ Settings:
    - **OpenRouter:** paste your key → **Test key & balance**.
    - **Workspace helper:** paste the token → **Test helper**.

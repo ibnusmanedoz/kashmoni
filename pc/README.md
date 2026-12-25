@@ -2,13 +2,13 @@
 
 > Install and update steps are in the main **README.md** at the top of the repo. This file explains each feature in detail.
 
-Your own AI agent in Brave. It chats, reads and controls your browser tabs, debugs websites, searches the web, and builds apps in a workspace folder on your PC. When an app is done, it saves a zip to your Downloads folder with run instructions.
+Your own AI agent in your browser — Chrome or any Chromium browser (Brave, Edge, Opera). It chats, reads and controls your browser tabs, debugs websites, searches the web, and builds apps in a workspace folder on your PC. When an app is done, it saves a zip to your Downloads folder with run instructions.
 
 It's powered by your OpenRouter key and uses **DeepSeek V4.1 Flash** by default.
 
 ```
 pc/
-├── extension/   ← load this folder into Brave
+├── extension/   ← load this folder into Chrome (or Brave, Edge, Opera)
 └── helper/      ← small Python program that gives the AI a workspace (files + terminal)
 ```
 
@@ -17,7 +17,7 @@ pc/
 ## 1. Install the extension (one time)
 
 1. Get the code with `git clone https://github.com/ibnusmanedoz/kashmoni.git ~/kashmoni` (see the main README.md).
-2. In Brave, go to **brave://extensions**.
+2. Open your browser's extensions page: **chrome://extensions** (Brave: **brave://extensions**, Edge: **edge://extensions**).
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and choose the `kashmoni/pc/extension` folder.
 5. Pin it with the puzzle icon, then click the **KM** icon. You can also press **Alt+K**. Kash Moni opens in the side panel.
@@ -66,7 +66,7 @@ Open **Startup Applications**, click **Add**, and use this command:
 - **Ask anything**, just like a normal chat.
 - **"Debug this page"**: it reads console errors and failed network requests, reloads to catch errors during page load, and explains how to fix them.
 - **"Fill this form with…" or "Go to X and find Y"**: it reads the page, clicks and types.
-- **"Build me a … app"**: it plans the app, writes the files, installs packages, runs the app, opens it in Brave to test it, fixes errors, writes a README, then zips it to `Downloads/KashMoni/`.
+- **"Build me a … app"**: it plans the app, writes the files, installs packages, runs the app, opens it in your browser to test it, fixes errors, writes a README, then zips it to `Downloads/KashMoni/`.
 - **Stop** (■) halts the current task at any time.
 - **☰** opens your chat history, and **＋** starts a new chat.
 - Each tool step shows as a row. Tap a row to see exactly what the AI sent and what it got back.

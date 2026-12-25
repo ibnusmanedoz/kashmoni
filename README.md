@@ -1,10 +1,10 @@
 # Kash Moni AI (v1.4)
 
-Your own AI agent for your PC (a Brave extension) and your phone (an Android app). Both run on your OpenRouter key.
+Your own AI agent for your PC (a Chrome extension — works in any Chromium browser: Chrome, Brave, Edge, Opera) and your phone (an Android app). Both run on your OpenRouter key.
 
 **What it does**
 - Chat with streaming replies, using DeepSeek V4.1 Flash by default, with ⚡ Strong for hard jobs and an automatic fallback model.
-- **Browser:** reads, clicks and types on pages, and debugs console errors and network requests. It uses your real Brave on the PC and a built-in browser on the phone.
+- **Browser:** reads, clicks and types on pages, and debugs console errors and network requests. It uses your real browser on the PC (Chrome, Brave, Edge or Opera) and a built-in browser on the phone.
 - **Workspace:** builds apps on your computer (files, terminal, dev servers, testing), then zips them with run instructions.
 - Images (generate and edit), **3D models** (three.js, with GLB export), and web search (DuckDuckGo, Brave or Tavily).
 - Attachments (images, PDFs, code, any file), voice 🎤 / 🔊, memory between chats, and projects.
@@ -12,7 +12,7 @@ Your own AI agent for your PC (a Brave extension) and your phone (an Android app
 - **Self-update:** ask Kash Moni to change itself. It edits this repo, GitHub builds the new version, and you install it with one tap.
 
 ```
-pc/extension/   Brave extension + the shared brain (js/agent.js, js/tools.js)
+pc/extension/   Chrome extension (Manifest V3, any Chromium browser) + the shared brain (js/agent.js, js/tools.js)
 pc/helper/      Workspace helper (Python) - also updates the PC install
 app/            Android app (native part: MainActivity.java)
 web/            Android UI - generated from pc/extension by build-web.sh
@@ -30,7 +30,7 @@ sudo apt install -y git python3 nodejs npm poppler-utils
 cd ~ && git clone https://github.com/ibnusmanedoz/kashmoni.git kashmoni
 ```
 
-1. In Brave, go to **brave://extensions**, turn on **Developer mode**, click **Load unpacked**, and choose `~/kashmoni/pc/extension`.
+1. In your browser, go to **chrome://extensions** (in Brave: **brave://extensions**, Edge: **edge://extensions**), turn on **Developer mode**, click **Load unpacked**, and choose `~/kashmoni/pc/extension`.
 2. Start the workspace helper and keep this terminal open:
    ```bash
    cd ~/kashmoni/pc/helper && python3 kashmoni_helper.py
