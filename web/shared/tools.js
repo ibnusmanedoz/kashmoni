@@ -456,6 +456,36 @@ async function helper(ctx, action, body = {}) {
   return r.json();
 }
 
+// ------------------------------------------------------------------ syntax check after a write
+// After write_file / edit_file the file is parsed once (same command the user would run), and any
+// error comes back inside the tool result so the model fixes it right away instead of finding out
+// several steps later. Silent when the helper is not reachable or the file type is not code.
+const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+const SYNTAX_CHECKS = {
+  ".js": (p) => `node --check ${shq(p)}`,
+  ".mjs": (p) => `node --check ${shq(p)}`,
+  ".cjs": (p) => `node --check ${shq(p)}`,
+  ".py": (p) => `python3 -c "import sys;compile(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1],'exec')" ${shq(p)}`,
+  ".json": (p) => `python3 -c "import json,sys;json.load(open(sys.argv[1],encoding='utf-8'))" ${shq(p)}`,
+};
+export async function syntaxCheck(ctx, filePath) {
+  const p = String(filePath || "");
+  const m = p.match(/\.[a-z0-9]+$/i);
+  const make = m && SYNTAX_CHECKS[m[0].toLowerCase()];
+  if (!make) return "";
+  try {
+    const r = await helper(ctx, "run", { command: make(p), cwd: "", timeout: 30 });
+    if (!r || r.exit_code === 0 || r.timed_out) return "";
+    const lines = String(r.stderr || r.stdout || "").trim().split("\n").map((l) => l.trim()).filter(Boolean);
+    const base = p.split("/").pop();
+    const at = lines.filter((l) => l.includes(base)).slice(0, 1);
+    const errs = lines.filter((l) => /\b\w*(Error|Exception)\b/.test(l));
+    const pick = [...new Set([...at, ...errs])].slice(0, 4);
+    const msg = (pick.length ? pick : lines.slice(0, 5)).join("\n").slice(0, 700);
+    return `\n\nSYNTAX CHECK FAILED - ${p} does not parse. Fix this before doing anything else:\n${msg}`;
+  } catch (e) { return ""; }
+}
+
 // A tool result longer than the prompt cap: the model gets the head and the tail, and the
 // whole text is saved in the workspace (~/.kashmoni/tool-logs) so it can grep the middle
 // instead of re-running an expensive command.
@@ -716,8 +746,14 @@ export async function runTool(name, args, ctx) {
       ctx.log && ctx.log(`$ ${args.command}`);
       return redact(ctx.settings, clip(await helper(ctx, "run", { command: args.command, cwd: args.cwd || "", timeout: args.timeout || 120, env: connectionEnv(ctx.settings) })));
     }
-    case "write_file": return clip(await helper(ctx, "write", { path: args.path, content: args.content ?? "" }));
-    case "edit_file": return clip(await helper(ctx, "edit", args));
+    case "write_file": {
+      const r = await helper(ctx, "write", { path: args.path, content: args.content ?? "" });
+      return clip(r) + (r && r.ok === false ? "" : await syntaxCheck(ctx, args.path));
+    }
+    case "edit_file": {
+      const r = await helper(ctx, "edit", args);
+      return clip(r) + (r && r.ok === false ? "" : await syntaxCheck(ctx, args.path));
+    }
     case "read_file": return clip(await helper(ctx, "read", args), 30000);
     case "list_files": return clip(await helper(ctx, "list", { path: args.path || "", depth: args.depth || 3 }));
     case "repo_map": {

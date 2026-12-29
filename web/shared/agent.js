@@ -215,6 +215,11 @@ export async function callModel(settings, model, messages, tools, signal, platfo
   if (tools && tools.length) { body.tools = tools; body.tool_choice = "auto"; }
   if (settings.fallbackModel && settings.fallbackModel !== model) body.models = [model, settings.fallbackModel];
   if (settings.reasoning && settings.reasoning !== "default") body.reasoning = { effort: settings.reasoning };
+  // Provider routing (OpenRouter). providerOrder is an explicit list; otherwise providerSort picks
+  // the cheapest ("price") / fastest endpoint. allow_fallbacks keeps the call working if a provider is down.
+  const order = String(settings.providerOrder || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (order.length) body.provider = { order, allow_fallbacks: true };
+  else if (["price", "throughput", "latency"].includes(settings.providerSort)) body.provider = { sort: settings.providerSort, allow_fallbacks: true };
   if (settings.maxTokens) body.max_tokens = Number(settings.maxTokens);
   if (hasFileParts(messages)) body.plugins = [{ id: "file-parser", pdf: { engine: "pdf-text" } }];
   const headers = {
@@ -487,6 +492,12 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
     ...(settings.memoryOn === false ? MEMORY_TOOLS.filter((t) => t.function.name === "search_chats") : MEMORY_TOOLS),
     ...CREATIVE_TOOLS];
   const maxSteps = Number(settings.maxSteps) || 40;
+  // Identical tool calls (same name + same args) are not run twice in a row: the earlier result is
+  // already in the conversation. Only successful calls are remembered, so a call that failed (helper
+  // off, timeout, bad args) can simply be retried. Any call that can change the workspace clears the list.
+  const READ_ONLY_CALLS = new Set(["read_file", "list_files", "repo_map", "web_search", "fetch_url", "recall_memories", "search_chats"]);
+  const doneCalls = new Set();
+  const callFailed = (text) => /^Error:/.test(text) || /"ok":\s*false/.test(String(text).slice(0, 600));
   let taskCost = 0;
   const addCost = (c, m, u) => {
     c = Number(c) || 0;
@@ -531,6 +542,14 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
         chat.messages.push({ role: "tool", tool_call_id: call.id, name, content: "Error: your tool arguments were not valid JSON. Try again." });
         continue;
       }
+      const callKey = name + "|" + JSON.stringify(args, Object.keys(args).sort());
+      if (doneCalls.has(callKey)) {
+        chat.messages.push({ role: "tool", tool_call_id: call.id, name, content:
+          `Duplicate call skipped: you already called ${name} with these exact arguments and nothing changed since. Its result is earlier in this conversation - use it, or do something different. If you really need to run it again, change something first.` });
+        hooks.onUpdate();
+        continue;
+      }
+      if (!READ_ONLY_CALLS.has(name)) doneCalls.clear();
       hooks.onStatus(`Running ${name}…`);
       let content;
       try {
@@ -552,6 +571,7 @@ export async function runAgent(chat, settings, model, helperOk, signal, hooks, p
         if (e.name === "AbortError") throw e;
         content = "Error: " + (e.message || String(e));
       }
+      if (!callFailed(content)) doneCalls.add(callKey);
       chat.messages.push({ role: "tool", tool_call_id: call.id, name, content: await capToolResult(settings, platform.http, name, content) });
       hooks.onUpdate();
     }

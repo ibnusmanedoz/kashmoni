@@ -620,6 +620,36 @@
     if (r.status === 401) throw new Error("Workspace helper rejected the token. Check Settings.");
     return r.json();
   }
+  var shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+  var SYNTAX_CHECKS = {
+    ".js": (p) => `node --check ${shq(p)}`,
+    ".mjs": (p) => `node --check ${shq(p)}`,
+    ".cjs": (p) => `node --check ${shq(p)}`,
+    ".py": (p) => `python3 -c "import sys;compile(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1],'exec')" ${shq(p)}`,
+    ".json": (p) => `python3 -c "import json,sys;json.load(open(sys.argv[1],encoding='utf-8'))" ${shq(p)}`
+  };
+  async function syntaxCheck(ctx, filePath) {
+    const p = String(filePath || "");
+    const m = p.match(/\.[a-z0-9]+$/i);
+    const make = m && SYNTAX_CHECKS[m[0].toLowerCase()];
+    if (!make) return "";
+    try {
+      const r = await helper(ctx, "run", { command: make(p), cwd: "", timeout: 30 });
+      if (!r || r.exit_code === 0 || r.timed_out) return "";
+      const lines = String(r.stderr || r.stdout || "").trim().split("\n").map((l) => l.trim()).filter(Boolean);
+      const base = p.split("/").pop();
+      const at = lines.filter((l) => l.includes(base)).slice(0, 1);
+      const errs = lines.filter((l) => /\b\w*(Error|Exception)\b/.test(l));
+      const pick = [.../* @__PURE__ */ new Set([...at, ...errs])].slice(0, 4);
+      const msg = (pick.length ? pick : lines.slice(0, 5)).join("\n").slice(0, 700);
+      return `
+
+SYNTAX CHECK FAILED - ${p} does not parse. Fix this before doing anything else:
+${msg}`;
+    } catch (e) {
+      return "";
+    }
+  }
   async function capToolResult(settings2, http, name, text, limit = MAX_RESULT) {
     const s = typeof text === "string" ? text : JSON.stringify(text, null, 1);
     if (!s || s.length <= limit) return s || "";
@@ -934,10 +964,14 @@ ${args.command}
         ctx.log && ctx.log(`$ ${args.command}`);
         return redact(ctx.settings, clip(await helper(ctx, "run", { command: args.command, cwd: args.cwd || "", timeout: args.timeout || 120, env: connectionEnv(ctx.settings) })));
       }
-      case "write_file":
-        return clip(await helper(ctx, "write", { path: args.path, content: args.content ?? "" }));
-      case "edit_file":
-        return clip(await helper(ctx, "edit", args));
+      case "write_file": {
+        const r = await helper(ctx, "write", { path: args.path, content: args.content ?? "" });
+        return clip(r) + (r && r.ok === false ? "" : await syntaxCheck(ctx, args.path));
+      }
+      case "edit_file": {
+        const r = await helper(ctx, "edit", args);
+        return clip(r) + (r && r.ok === false ? "" : await syntaxCheck(ctx, args.path));
+      }
       case "read_file":
         return clip(await helper(ctx, "read", args), 3e4);
       case "list_files":
@@ -1298,6 +1332,9 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
     }
     if (settings2.fallbackModel && settings2.fallbackModel !== model) body.models = [model, settings2.fallbackModel];
     if (settings2.reasoning && settings2.reasoning !== "default") body.reasoning = { effort: settings2.reasoning };
+    const order = String(settings2.providerOrder || "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (order.length) body.provider = { order, allow_fallbacks: true };
+    else if (["price", "throughput", "latency"].includes(settings2.providerSort)) body.provider = { sort: settings2.providerSort, allow_fallbacks: true };
     if (settings2.maxTokens) body.max_tokens = Number(settings2.maxTokens);
     if (hasFileParts(messages)) body.plugins = [{ id: "file-parser", pdf: { engine: "pdf-text" } }];
     const headers = {
@@ -1533,6 +1570,9 @@ ${lines.join("\n").slice(0, 6e4)}`;
       ...CREATIVE_TOOLS
     ];
     const maxSteps = Number(settings2.maxSteps) || 40;
+    const READ_ONLY_CALLS = /* @__PURE__ */ new Set(["read_file", "list_files", "repo_map", "web_search", "fetch_url", "recall_memories", "search_chats"]);
+    const doneCalls = /* @__PURE__ */ new Set();
+    const callFailed = (text) => /^Error:/.test(text) || /"ok":\s*false/.test(String(text).slice(0, 600));
     let taskCost = 0;
     const addCost = (c, m, u) => {
       c = Number(c) || 0;
@@ -1582,6 +1622,13 @@ ${lines.join("\n").slice(0, 6e4)}`;
           chat2.messages.push({ role: "tool", tool_call_id: call2.id, name, content: "Error: your tool arguments were not valid JSON. Try again." });
           continue;
         }
+        const callKey = name + "|" + JSON.stringify(args, Object.keys(args).sort());
+        if (doneCalls.has(callKey)) {
+          chat2.messages.push({ role: "tool", tool_call_id: call2.id, name, content: `Duplicate call skipped: you already called ${name} with these exact arguments and nothing changed since. Its result is earlier in this conversation - use it, or do something different. If you really need to run it again, change something first.` });
+          hooks.onUpdate();
+          continue;
+        }
+        if (!READ_ONLY_CALLS.has(name)) doneCalls.clear();
         hooks.onStatus(`Running ${name}…`);
         let content;
         try {
@@ -1601,6 +1648,7 @@ ${lines.join("\n").slice(0, 6e4)}`;
           if (e.name === "AbortError") throw e;
           content = "Error: " + (e.message || String(e));
         }
+        if (!callFailed(content)) doneCalls.add(callKey);
         chat2.messages.push({ role: "tool", tool_call_id: call2.id, name, content: await capToolResult(settings2, platform.http, name, content) });
         hooks.onUpdate();
       }
@@ -2308,6 +2356,10 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     model: "~deepseek/deepseek-flash-latest",
     strongModel: "deepseek/deepseek-v4.1-flash",
     reasoning: "default",
+    providerSort: "price",
+    // OpenRouter routing: "price" (cheapest provider first), "throughput", "latency" or "default"
+    providerOrder: "",
+    // own provider list, e.g. "Baidu,Ornn" (wins over providerSort when set)
     effortMap: {},
     // thinking effort remembered per model (composer pill)
     ngnRate: 1400,
@@ -5156,7 +5208,7 @@ ${text}
     setTimeout(taskTick, 5e3);
   }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
-  var FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
+  var FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels", "providerSort", "providerOrder"];
   function openSettings() {
     FIELDS.forEach((f) => {
       $("s-" + f).value = settings[f] ?? "";

@@ -1,0 +1,45 @@
+{
+ "label": "smoke",
+ "when": "2026-12-29T21:16:27.231Z",
+ "model": "deepseek/deepseek-v4.1-flash-1214",
+ "compactAt": 30000,
+ "maxSteps": 40,
+ "total": {
+  "tasks": 1,
+  "pass": 1,
+  "passRate": 1,
+  "steps": 4,
+  "toolCalls": 5,
+  "prompt_tokens": 21504,
+  "completion_tokens": 557,
+  "cached_tokens": 11008,
+  "cost": 0.0011588793599999999,
+  "seconds": 8.7
+ },
+ "rows": [
+  {
+   "id": "t1",
+   "title": "Fix the failing JS test (one bug in app.js)",
+   "pass": true,
+   "detail": "run.js exit 0; OK {\"count\":6,\"revenue\":34.5}",
+   "error": null,
+   "steps": 4,
+   "summaryCalls": 0,
+   "toolCalls": 5,
+   "prompt_tokens": 21504,
+   "completion_tokens": 557,
+   "cached_tokens": 11008,
+   "cost": 0.0011588793599999999,
+   "seconds": 8.7,
+   "providers": [
+    "Sail Research",
+    "Particle AI"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "Fixed and passing: `node run.js` prints `OK {\"count\":6,\"revenue\":34.5}`.\n\n`summary()` in `bench-work/t1/app.js` was returning `count: orders.length` (2 orders) instead of the total quantity of items. It now sums `item.qty` across each order's items in the same loop that totals revenue, so count come",
+   "errorText": []
+  }
+ ]
+}

@@ -1,0 +1,252 @@
+{
+ "label": "baseline-c",
+ "when": "2026-12-29T21:33:49.229Z",
+ "model": "deepseek/deepseek-v4.1-flash-1214",
+ "compactAt": 30000,
+ "maxSteps": 40,
+ "total": {
+  "tasks": 10,
+  "pass": 10,
+  "passRate": 1,
+  "steps": 50,
+  "toolCalls": 49,
+  "prompt_tokens": 302687,
+  "completion_tokens": 8270,
+  "cached_tokens": 272768,
+  "cost": 0.00602324984,
+  "seconds": 98.5
+ },
+ "rows": [
+  {
+   "id": "t1",
+   "title": "Fix the failing JS test (one bug in app.js)",
+   "pass": true,
+   "detail": "run.js exit 0; OK {\"count\":6,\"revenue\":34.5}",
+   "error": null,
+   "steps": 6,
+   "summaryCalls": 0,
+   "toolCalls": 7,
+   "prompt_tokens": 33494,
+   "completion_tokens": 726,
+   "cached_tokens": 29952,
+   "cost": 0.0006839438399999999,
+   "seconds": 11.3,
+   "providers": [
+    "Particle AI"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "Fixed — `node run.js` now prints `OK {\"count\":6,\"revenue\":34.5}`.\n\nThe bug was in `summary()` in `bench-work/t1/app.js`: it returned `count: orders.length` (the number of orders, 2) instead of the number of items sold. The comment above the function says it \"counts the items\", so it now sums `item.q",
+   "errorText": []
+  },
+  {
+   "id": "t2",
+   "title": "Add a /health route (Python router + test)",
+   "pass": true,
+   "detail": "test_api exit 0: api ok",
+   "error": null,
+   "steps": 4,
+   "summaryCalls": 0,
+   "toolCalls": 3,
+   "prompt_tokens": 20641,
+   "completion_tokens": 429,
+   "cached_tokens": 14592,
+   "cost": 0.0009668208,
+   "seconds": 6.1,
+   "providers": [
+    "PrimeIntellect"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "Added the `/health` route to `bench-work/t2/server.py`:\n\n```python\n\"/health\": lambda: {\"ok\": True},\n```\n\n`python3 test_api.py` passes — prints `api ok`, exit code 0. `handle(\"/health\")` returns `(200, {\"ok\": true})`.",
+   "errorText": []
+  },
+  {
+   "id": "t3",
+   "title": "Fix broken config.json and add a key",
+   "pass": true,
+   "detail": "load.js: 0 timeout 30 | cfg: 30 8000 3 shop-bot",
+   "error": null,
+   "steps": 4,
+   "summaryCalls": 0,
+   "toolCalls": 3,
+   "prompt_tokens": 20109,
+   "completion_tokens": 339,
+   "cached_tokens": 14336,
+   "cost": 0.0006674148,
+   "seconds": 6.4,
+   "providers": [
+    "Alchemy"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "Fixed. The only problem was a trailing comma after `\"retries\": 3` — JSON doesn't allow that. I removed it and added `\"timeout\": 30`, so `config.json` now reads:\n\n```json\n{\n  \"name\": \"shop-bot\",\n  \"port\": 8000,\n  \"retries\": 3,\n  \"timeout\": 30\n}\n```\n\n`node load.js` runs clean now and prints `timeout 3",
+   "errorText": []
+  },
+  {
+   "id": "t4",
+   "title": "Add a dated entry at the top of STATE.md",
+   "pass": true,
+   "detail": "new entry line 5, old first entry line 6, rest unchanged: true",
+   "error": null,
+   "steps": 5,
+   "summaryCalls": 0,
+   "toolCalls": 4,
+   "prompt_tokens": 25787,
+   "completion_tokens": 603,
+   "cached_tokens": 24960,
+   "cost": 0.00028036500000000003,
+   "seconds": 6.6,
+   "providers": [
+    "Together"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "Added the new line at the top of \"Recent changes\" in `bench-work/t4/STATE.md`:\n\n`- 2026-12-29: **Add /health route** to server.py.`\n\nIt follows the same format as the existing entries, and nothing else in the file was touched — \"Known problems\" still says \"No health check yet\" and \"Next steps\" still",
+   "errorText": []
+  },
+  {
+   "id": "t5",
+   "title": "Add --json to a Python CLI + document it (multi-file)",
+   "pass": true,
+   "detail": "json:true ([\n  \"Buy milk\",\n  \"Call the bank\",\n  \"Ship the order\"\n]) plain:true readme:true",
+   "error": null,
+   "steps": 6,
+   "summaryCalls": 0,
+   "toolCalls": 9,
+   "prompt_tokens": 34466,
+   "completion_tokens": 1307,
+   "cached_tokens": 32256,
+   "cost": 0.0005319336,
+   "seconds": 12.5,
+   "providers": [
+    "Sail Research"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "Done — `--json` works and both commands were checked.\n\n- `python3 notes.py list --json` prints `[\"Buy milk\", \"Call the bank\", \"Ship the order\"]` (pretty-printed, one item per line, valid JSON array of strings — verified with `json.load`).\n- `python3 notes.py list` still prints one note per line, unc",
+   "errorText": []
+  },
+  {
+   "id": "t6",
+   "title": "Write a report script over a CSV and report the number",
+   "pass": true,
+   "detail": "out=\"Total revenue: 575.50\\nTop customer: Chidi (300.00)\\n\" replyHasTotal=true",
+   "error": null,
+   "steps": 5,
+   "summaryCalls": 0,
+   "toolCalls": 5,
+   "prompt_tokens": 27080,
+   "completion_tokens": 1031,
+   "cached_tokens": 24320,
+   "cost": 0.0006773543999999999,
+   "seconds": 12.6,
+   "providers": [
+    "Particle AI"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "**Total revenue: 575.50**\n\n`bench-work/t6/report.py` prints exactly two lines:\n\n```\nTotal revenue: 575.50\nTop customer: Chidi (300.00)\n```\n\nIt uses `Decimal` for the arithmetic so the cents are exact, skips blank lines and malformed rows (warning on stderr, output stays two lines), and breaks a tie ",
+   "errorText": []
+  },
+  {
+   "id": "t7",
+   "title": "Long chat: use the port agreed on earlier (compaction-sensitive)",
+   "pass": true,
+   "detail": "settings has 8099: true app: http://127.0.0.1:8099 reply: true",
+   "error": null,
+   "steps": 6,
+   "summaryCalls": 1,
+   "toolCalls": 7,
+   "prompt_tokens": 64378,
+   "completion_tokens": 2063,
+   "cached_tokens": 60416,
+   "cost": 0.0012693008000000002,
+   "seconds": 18.3,
+   "providers": [
+    "Reka",
+    "Anyscale"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "**Port 8099** — that was the port we settled on earlier (8000 is the old dashboard, 5000 the printer service, 8099 free and firewall-open).\n\nI changed one line in `bench-work/t7/settings.py`: `PORT = 8000` → `PORT = 8099`. Running `python3 app.py` now prints `http://127.0.0.1:8099`.\n\nOne thing worth",
+   "errorText": []
+  },
+  {
+   "id": "t8",
+   "title": "Rename a function across files without breaking them",
+   "pass": true,
+   "detail": "getUserData left:0 fetchUserProfile hits:4 import:0 ui ok",
+   "error": null,
+   "steps": 5,
+   "summaryCalls": 0,
+   "toolCalls": 4,
+   "prompt_tokens": 26755,
+   "completion_tokens": 672,
+   "cached_tokens": 25600,
+   "cost": 0.000326625,
+   "seconds": 8.3,
+   "providers": [
+    "Together"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "Renamed in all 4 places, nothing else touched:\n\n- `lib/api.js`: the `export function fetchUserProfile(id, users)` definition, and its caller inside `listUsers` (line 10).\n- `lib/ui.js`: the import on line 1 and the call inside `renderProfile`.\n\nVerified by importing both modules in Node and exercisi",
+   "errorText": []
+  },
+  {
+   "id": "t9",
+   "title": "Count ERROR lines in a log file and write the answer to a file",
+   "pass": true,
+   "detail": "count.txt=\"43\" expected=43 replyOk=true",
+   "error": null,
+   "steps": 4,
+   "summaryCalls": 0,
+   "toolCalls": 3,
+   "prompt_tokens": 22077,
+   "completion_tokens": 435,
+   "cached_tokens": 20480,
+   "cost": 0.000260418,
+   "seconds": 7.5,
+   "providers": [
+    "Sail Research"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "**43** lines have level ERROR, out of 300 total (the rest are 205 INFO and 52 WARN).\n\nThe count agrees three ways — by the third field, by whole-word grep, and by plain `grep ERROR` — so there are no stray \"error\" mentions in message text to confuse it. I wrote `43` to `bench-work/t9/count.txt`.",
+   "errorText": []
+  },
+  {
+   "id": "t10",
+   "title": "Clean a CSV (drop bad rows and duplicates) and report how many",
+   "pass": true,
+   "detail": "header:true rowsExact:true rows=17 removed=9 replyOk=true",
+   "error": null,
+   "steps": 5,
+   "summaryCalls": 0,
+   "toolCalls": 4,
+   "prompt_tokens": 27900,
+   "completion_tokens": 665,
+   "cached_tokens": 25856,
+   "cost": 0.0003590736,
+   "seconds": 8.9,
+   "providers": [
+    "Sail Research"
+   ],
+   "models": [
+    "deepseek/deepseek-v4.1-flash-1214"
+   ],
+   "reply": "**9 rows removed**, out of 26 data rows — 7 had amount ≤ 0 (four zeros, three −15.00s) and 2 were duplicates (Bola/75.00 and Chidi/36.00, both already kept earlier).\n\n`bench-work/t10/clean.csv` now holds the header plus the 17 remaining rows, in their original order.",
+   "errorText": []
+  }
+ ]
+}

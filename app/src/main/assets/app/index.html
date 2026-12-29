@@ -269,6 +269,16 @@ PC over hotspot: start it on the PC with  --host 0.0.0.0  and use http://PC-IP:8
       <h3>Reliability</h3>
       <label>Fallback model (used when the main model fails or is overloaded)<input id="s-fallbackModel" class="field" list="model-list" placeholder="deepseek/deepseek-v4-pro"></label>
       <label>Summarise long chats after about … tokens<input id="s-compactAt" class="field" inputmode="numeric" placeholder="60000"></label>
+      <label>Provider routing (which OpenRouter endpoint serves each call)
+        <select id="s-providerSort" class="field">
+          <option value="price">Cheapest provider - recommended, about 5x cheaper</option>
+          <option value="throughput">Fastest provider - costs more</option>
+          <option value="latency">Lowest latency - costs more</option>
+          <option value="default">OpenRouter's default balancing</option>
+        </select>
+      </label>
+      <label>Your own provider order (optional, wins over the list above)<input id="s-providerOrder" class="field" placeholder="e.g. Baidu,Ornn - leave empty to let the setting above choose"></label>
+      <div class="hint">Provider names are OpenRouter's (the part before the "/" in a model id, e.g. Baidu, Ornn, DeepSeek). If a provider is down the call falls back to another one automatically.</div>
 
       <h3>Web search</h3>
       <label>Search engine

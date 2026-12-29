@@ -59,6 +59,8 @@ const DEFAULTS = {
   model: "~deepseek/deepseek-flash-latest",
   strongModel: "deepseek/deepseek-v4.1-flash",
   reasoning: "default",
+  providerSort: "price",   // OpenRouter routing: "price" (cheapest provider first), "throughput", "latency" or "default"
+  providerOrder: "",       // own provider list, e.g. "Baidu,Ornn" (wins over providerSort when set)
   effortMap: {},   // thinking effort remembered per model (composer pill)
   ngnRate: 1400,   // ₦ per $1, for the per-chat cost chip
   // "what this month would have cost elsewhere" - edit the list in Settings > Spending
@@ -2393,7 +2395,7 @@ function startTaskWatch() {
 
 // ------------------------------------------------------------------ settings
 const NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
-const FIELDS = ["comparePrices", "notify", "theme", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels"];
+const FIELDS = ["comparePrices", "notify", "theme", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels", "providerSort", "providerOrder"];
 function openSettings() {
   FIELDS.forEach((f) => { $("s-" + f).value = settings[f] ?? ""; });
   renderConnections();
