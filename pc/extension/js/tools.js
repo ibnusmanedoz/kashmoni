@@ -91,6 +91,11 @@ export const WORKSPACE_TOOLS = [
     command: { type: "string" }, cwd: { type: "string", description: "Folder inside the workspace, e.g. \"my-app\"." },
     timeout: { type: "integer", description: "Seconds, default 120, max 1800." },
   }, ["command"]),
+  fn("check", "Verify a project: auto-detects the stack and runs the real check - check.sh, package.json test/check/typecheck/lint/build script, Makefile check/test, pytest, cargo check, go vet+build, python compileall, node --check - and returns PASS or the first FAILURE with the error lines and context. Run it after changing code and before telling the user a code task is done. Pass path for the project folder and command only to override what is detected.", {
+    path: { type: "string", description: "Project folder inside the workspace (default: workspace root)." },
+    command: { type: "string", description: "Optional: run this verification command instead of the detected one." },
+    timeout: { type: "integer", description: "Seconds, default 600." },
+  }),
   fn("write_file", "Create or overwrite a file in the workspace with the full content.", {
     path: { type: "string", description: "Path inside the workspace, e.g. \"my-app/index.html\"." }, content: { type: "string" },
   }, ["path", "content"]),
@@ -504,6 +509,19 @@ export async function capToolResult(settings, http, name, text, limit = MAX_RESU
 }
 
 // Save a chat attachment into the workspace (used by the UI when sending).
+// Per-project lessons the model saves with the note tool. The helper keeps them in
+// ~/.kashmoni/project-notes/ and they are loaded into the prompt for that project.
+export async function notesRead(settings, http, key) {
+  try {
+    const r = await helper({ settings, http }, "notes", { key: key || "" });
+    return r && r.ok ? String(r.text || "") : "";
+  } catch { return ""; }
+}
+
+export async function noteAdd(settings, http, key, text, clear) {
+  return helper({ settings, http }, "note", { key: key || "", text, clear: !!clear });
+}
+
 export async function uploadToWorkspace(settings, http, name, base64) {
   const r = await helper({ settings, http }, "upload", { name, base64 });
   if (!r.ok) throw new Error(r.error || "upload failed");
@@ -745,6 +763,20 @@ export async function runTool(name, args, ctx) {
       if (!always) await ask(`Kash Moni wants to run:\n\n\`\`\`\n${args.command}\n\`\`\``, RISKY_CMD.test(args.command));
       ctx.log && ctx.log(`$ ${args.command}`);
       return redact(ctx.settings, clip(await helper(ctx, "run", { command: args.command, cwd: args.cwd || "", timeout: args.timeout || 120, env: connectionEnv(ctx.settings) })));
+    }
+    case "check": {
+      const cmd = String(args.command || "");
+      if (cmd && !always) await ask(`Kash Moni wants to run the check command:\n\n\`\`\`\n${cmd}\n\`\`\``, RISKY_CMD.test(cmd));
+      const r = await helper(ctx, "check", { path: args.path || "", command: cmd, timeout: args.timeout || 600 });
+      if (!r || r.ok === undefined) return `Error: ${(r && r.error) || "check failed to run"}`;
+      if (!r.found) return `Error: ${r.error || "no check command found"}`;
+      const out = [`check ${r.ok ? "PASSED" : "FAILED"} in ${r.path} (${r.checked} command${r.checked === 1 ? "" : "s"} run)`];
+      for (const x of r.results || []) {
+        out.push(`$ ${x.command}   [${x.why}] -> ${x.ok ? "ok" : `FAILED (exit ${x.exit_code})`} in ${x.seconds}s`);
+        if (x.output) out.push(x.output);
+      }
+      if (!r.ok && r.note) out.push(r.note);
+      return clip(out.join("\n"), 6000);
     }
     case "write_file": {
       const r = await helper(ctx, "write", { path: args.path, content: args.content ?? "" });
