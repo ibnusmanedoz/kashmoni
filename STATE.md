@@ -9,7 +9,7 @@ Check: `node --check` on changed .js, `python3 -m py_compile` for the helper, th
 Ship: commit + push → GitHub Actions builds the APK (~8 min). `VERSION`/versionCode come from the build number.
 
 Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI builds from main.
-Last shipped: build-75 (2026-12-29, commit 952d138, CI run 75 green) — APK on the `build-75` release = rolling `latest`. Phone helper 1.8.0 is live (restarted 2026-12-29, /ping says 1.8.0). PC: extension manifest 1.5.2 — needs a reload / Settings > Updates to pick up check, notes and the plan ledger.
+Last shipped: build-76 (2026-12-29, commit 0205ba6, CI run 76 green) — APK on the `build-76` release = rolling `latest`. Phone helper 1.8.0 is live (restarted 2026-12-29, /ping says 1.8.0). PC: extension manifest 1.5.3 — needs a reload / Settings > Updates to pick up check, notes, the plan ledger and the batch tool.
 
 Recent changes (newest first)
 - 2026-12-29 (3): **`batch` tool (ext 1.5.3).** `runAgent`'s per-call body extracted to `execCall(name, args)`; new `batch` tool runs up to 10 `{name, args}` calls in one step (in order; `parallel: true` runs them side by side in chunks of 4 only when every call is read-only), results numbered `[i/n] name(args)` with FAILED markers, per-call clip 5000 / total 20000 (top-level cap 24000), unknown/nested names refused, read-only successes remembered in `doneCalls`, any writing call clears it, `batch` itself never remembered. `note` no longer requires `text`. System prompt line 42 names the batch tool. Tested with a Node harness + mocked platform. build-web.sh green (esbuild `edit` duplicate-key warning is pre-existing in generated web/app.js).
