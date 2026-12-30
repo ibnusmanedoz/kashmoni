@@ -9,7 +9,7 @@ Check: `node --check` on changed .js, `python3 -m py_compile` for the helper, th
 Ship: commit + push → GitHub Actions builds the APK (~8 min). `VERSION`/versionCode come from the build number.
 
 Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI builds from main.
-Last shipped: build-78 (2026-12-30) - batch tool re-applied alone on top of build-77 (ext 1.5.5). Earlier: build-77 (commit ad95dad, CI run 77 success) — rollback of the 2026-12-29 agent features + OpenRouter routing default back to "default" (ext 1.5.4). User confirmed 2026-12-30: "build 77 is manageable" — the minutes-long stalls are gone, so the `sort: "price"` routing was the cause. Helper python 1.8.0.
+Last shipped: build-78 (2026-12-30, commit a390acb, CI run 78 success, release build-78 published) - batch tool re-applied alone on top of build-77 (ext 1.5.5). Earlier: build-77 (commit ad95dad, CI run 77 success) — rollback of the 2026-12-29 agent features + OpenRouter routing default back to "default" (ext 1.5.4). User confirmed 2026-12-30: "build 77 is manageable" — the minutes-long stalls are gone, so the `sort: "price"` routing was the cause. Helper python 1.8.0.
 
 Recent changes (newest first)
 - 2026-12-30: **Batch tool is back, alone (ext 1.5.5, build-78).** Re-applied `0205ba6`'s agent.js diff onto the rolled-back file by hand (only `execCall`/`runBatch` + the `batch` tool entry + the prompt sentence; `runOne` refactor kept since batch needs it). check/note/notes/update_plan stay reverted. OpenRouter routing stays "default". Waiting on the user to confirm build-78 is as fast as build-77.
