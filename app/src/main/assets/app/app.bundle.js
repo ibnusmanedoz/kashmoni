@@ -1155,7 +1155,7 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 - Element numbers from read_page change when the page changes: call read_page again after navigation or big updates.
 - When debugging a site: console_logs + network_log first, then reload_tab to capture load-time errors, then read the failing code with run_js or the workspace.
 - Never invent results. If a tool fails, say what failed and try another way.
-- **Batch, don't ping-pong.** Put several independent commands or browser calls in ONE step. Every round trip re-sends the whole prompt, so 2 batched steps cost far less than 6 small ones.
+- **Batch, don't ping-pong.** Put several independent commands or browser calls in ONE step. Every round trip re-sends the whole prompt, so 2 batched steps cost far less than 6 small ones. The batch tool runs up to 10 calls in one step: use it for lookups that do not depend on each other (read several files, search several things) and for a fixed sequence (write_file, then run_command to check it). Calls whose arguments depend on an earlier result go one at a time.
 - **Read narrowly.** grep for the line or key first, then read a line range. Never dump a whole big file "to be safe".
 - A tool result too long for the prompt is trimmed in the middle and the full text is saved to a file path named in the note - grep that path instead of re-running the command.
 
@@ -1454,6 +1454,9 @@ If the user says the update broke something: git revert HEAD (or reset to the ba
     { type: "function", function: { name: "recall_memories", description: `Read saved memories that were left out of your prompt to save space. Call only when the user's request might depend on something you saved earlier. Query a keyword, or "all" for every memory.`, parameters: { type: "object", properties: { query: { type: "string", description: 'A keyword (e.g. "radar", "termux", "spending") or "all".' } }, required: ["query"] } } }
   ];
   var LOCAL_NAMES = /* @__PURE__ */ new Set([...MEMORY_TOOLS.map((t) => t.function.name), "create_3d_model"]);
+  var AGENT_TOOLS = [
+    { type: "function", function: { name: "batch", description: "Run several tool calls in ONE step instead of one round trip per call. `calls` is a list (max 10) of { name, args } objects, run in the order given; each result comes back numbered. Use it for independent lookups (several read_file/list_files/web_search calls) or a fixed sequence that does not depend on the answers (write_file, then run_command to check it). Do NOT put a call whose arguments depend on an earlier call's result in the same batch - do those one at a time. parallel: true (only when every call is read-only) runs them at the same time.", parameters: { type: "object", properties: { calls: { type: "array", maxItems: 10, items: { type: "object", properties: { name: { type: "string", description: "Tool name" }, args: { type: "object", description: "Arguments object for that tool" } }, required: ["name"] } }, parallel: { type: "boolean", description: "Run read-only calls at the same time. Ignored when a call is not read-only." } }, required: ["calls"] } } }
+  ];
   var MEMORY_BUDGET = 4200;
   function pad(all, chosen, hidden) {
     const head = "\n## Memory\nYou have long-term memory across chats (tools: remember, forget, search_chats, recall_memories).";
@@ -1567,12 +1570,21 @@ ${lines.join("\n").slice(0, 6e4)}`;
       ...platform.toolList(helperOk2),
       ...connectionList(settings2).length ? CONNECTION_TOOLS : [],
       ...settings2.memoryOn === false ? MEMORY_TOOLS.filter((t) => t.function.name === "search_chats") : MEMORY_TOOLS,
+      ...AGENT_TOOLS,
       ...CREATIVE_TOOLS
     ];
     const maxSteps = Number(settings2.maxSteps) || 40;
     const READ_ONLY_CALLS = /* @__PURE__ */ new Set(["read_file", "list_files", "repo_map", "web_search", "fetch_url", "recall_memories", "search_chats"]);
     const doneCalls = /* @__PURE__ */ new Set();
     const callFailed = (text) => /^Error:/.test(text) || /"ok":\s*false/.test(String(text).slice(0, 600));
+    const runOne = async (name, args) => {
+      const lastUser = [...chat2.messages].reverse().find((m) => m.role === "user" && !m.auto);
+      const attachedImages = lastUser && Array.isArray(lastUser.content) ? lastUser.content.filter((p) => p.type === "image_url").map((p) => p.image_url.url) : [];
+      const wait = LOCAL_NAMES.has(name) && hooks.localTool ? Promise.resolve().then(() => hooks.localTool(name, args)) : Promise.resolve().then(() => platform.runTool(name, args, { settings: settings2, signal, confirm: hooks.confirm, http: platform.http, helperOk: helperOk2, attachedImages }));
+      const out = await raceAbort(wait, signal);
+      if (out && typeof out === "object" && (out.image || out.artifact)) return { content: out.text, image: out.image, cost: out.cost, artifact: out.artifact };
+      return { content: typeof out === "string" ? out : JSON.stringify(out, null, 1) };
+    };
     let taskCost = 0;
     const addCost = (c, m, u) => {
       c = Number(c) || 0;
@@ -1581,6 +1593,91 @@ ${lines.join("\n").slice(0, 6e4)}`;
       taskCost += c;
       chat2.cost = (chat2.cost || 0) + c;
       if (hooks.onCost) hooks.onCost(c, m, u);
+    };
+    const execCall = async (name, args) => await runOne(name, args);
+    const BATCH_MAX = 10, BATCH_ITEM = 5e3, BATCH_TOTAL = 2e4;
+    const toolNames = new Set(tools.map((t) => t.function.name));
+    const artifactId = () => "a" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    const runBatch = async (calls, parallel) => {
+      const images = [], artifacts = [];
+      if (!Array.isArray(calls) || !calls.length) return { content: "Error: batch needs `calls`: a list of { name, args } objects.", images, artifacts };
+      const list = calls.slice(0, BATCH_MAX).map((c) => {
+        if (!c || typeof c !== "object") return { name: "", args: {} };
+        let a = c.args !== void 0 ? c.args : c.arguments;
+        if (typeof a === "string") {
+          try {
+            a = JSON.parse(a);
+          } catch {
+            a = {};
+          }
+        }
+        return { name: String(c.name || c.tool || "").trim(), args: a && typeof a === "object" && !Array.isArray(a) ? a : {} };
+      });
+      const results = new Array(list.length).fill(null);
+      const one = async (i) => {
+        const { name, args } = list[i];
+        if (!name || name === "batch" || !toolNames.has(name)) {
+          results[i] = { content: `Error: "${name || "(no name)"}" is not a tool batch can run here. Use real tool names; batch cannot call itself.` };
+          return;
+        }
+        const key = name + "|" + JSON.stringify(args, Object.keys(args).sort());
+        if (doneCalls.has(key)) {
+          results[i] = { content: "Duplicate call skipped: this call with these exact arguments already ran and nothing changed since - its result is earlier in this conversation." };
+          return;
+        }
+        if (!READ_ONLY_CALLS.has(name)) doneCalls.clear();
+        try {
+          results[i] = await execCall(name, args);
+        } catch (e) {
+          if (e.name === "AbortError") throw e;
+          results[i] = { content: "Error: " + (e.message || String(e)) };
+        }
+        if (!callFailed(results[i].content)) doneCalls.add(key);
+      };
+      const isPar = !!parallel && list.every((c) => READ_ONLY_CALLS.has(c.name));
+      if (isPar) {
+        for (let i = 0; i < list.length; i += 4) {
+          if (signal.aborted) throw new DOMException("Stopped", "AbortError");
+          hooks.onStatus(`Batch: running ${Math.min(4, list.length - i)} calls at once…`);
+          await Promise.all(list.slice(i, i + 4).map((_, k) => one(i + k)));
+        }
+      } else {
+        for (let i = 0; i < list.length; i++) {
+          if (signal.aborted) throw new DOMException("Stopped", "AbortError");
+          hooks.onStatus(`Batch ${i + 1}/${list.length}: ${list[i].name}…`);
+          await one(i);
+        }
+      }
+      const parts = [];
+      let total = 0, clipped = 0, left = 0;
+      for (let i = 0; i < list.length; i++) {
+        const r = results[i] || { content: "Error: this call did not run." };
+        const nm = list[i].name;
+        if (r.image) images.push({ name: nm, url: r.image });
+        if (r.cost) addCost(r.cost, settings2.imageModel || "image");
+        if (r.artifact) artifacts.push({ role: "artifact", ...r.artifact, id: artifactId() });
+        let t = String(r.content == null ? "" : r.content);
+        const told = JSON.stringify(list[i].args);
+        const head = `[${i + 1}/${list.length}] ${nm}(${told.length > 100 ? told.slice(0, 100) + "…" : told})${callFailed(t) ? "  FAILED" : ""}`;
+        if (total >= BATCH_TOTAL) {
+          left = list.length - i;
+          break;
+        }
+        if (t.length > BATCH_ITEM) {
+          t = t.slice(0, BATCH_ITEM) + "\n…(clipped inside the batch)";
+          clipped++;
+        }
+        if (total + t.length > BATCH_TOTAL) {
+          t = t.slice(0, Math.max(0, BATCH_TOTAL - total)) + "\n…(clipped inside the batch)";
+          clipped++;
+        }
+        total += t.length;
+        parts.push(head + "\n" + t);
+      }
+      if (left) parts.push(`(${left} more call${left === 1 ? "" : "s"} not run: the result budget for one batch was used up. Run them in another batch or one at a time.)`);
+      if (clipped) parts.push(`(${clipped} result${clipped === 1 ? " was" : "s were"} clipped to fit one batch. Call that tool on its own for its full result.)`);
+      if (calls.length > BATCH_MAX) parts.push(`(only the first ${BATCH_MAX} of ${calls.length} calls were run.)`);
+      return { content: parts.join("\n\n"), images, artifacts };
     };
     for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) throw new DOMException("Stopped", "AbortError");
@@ -1593,7 +1690,8 @@ ${lines.join("\n").slice(0, 6e4)}`;
       hooks.onStatus(step === 0 ? "Thinking…" : `Working… (step ${step + 1})`);
       const lastAsk = [...chat2.messages].reverse().find((m) => m.role === "user" && !m.auto && typeof m.content === "string");
       const askText = lastAsk ? lastAsk.content.slice(0, 600) : "";
-      const messages = [{ role: "system", content: systemPrompt(settings2, helperOk2, platform, askText, chat2) }, ...prepareMessages(chat2.messages, chat2.summary)];
+      const sys = systemPrompt(settings2, helperOk2, platform, askText, chat2);
+      const messages = [{ role: "system", content: sys }, ...prepareMessages(chat2.messages, chat2.summary)];
       let msg = auto && step === 0 ? await tryFree(settings2, messages, tools, signal, platform, hooks.onStream) : null;
       if (!msg) {
         if (auto && step === 0 && hooks.onStreamEnd) hooks.onStreamEnd();
@@ -1630,26 +1728,25 @@ ${lines.join("\n").slice(0, 6e4)}`;
         }
         if (!READ_ONLY_CALLS.has(name)) doneCalls.clear();
         hooks.onStatus(`Running ${name}…`);
-        let content;
+        let content, out = {};
         try {
-          const lastUser = [...chat2.messages].reverse().find((m) => m.role === "user" && !m.auto);
-          const attachedImages = lastUser && Array.isArray(lastUser.content) ? lastUser.content.filter((p) => p.type === "image_url").map((p) => p.image_url.url) : [];
-          const wait = LOCAL_NAMES.has(name) && hooks.localTool ? Promise.resolve().then(() => hooks.localTool(name, args)) : Promise.resolve().then(() => platform.runTool(name, args, { settings: settings2, signal, confirm: hooks.confirm, http: platform.http, helperOk: helperOk2, attachedImages }));
-          const out = await raceAbort(wait, signal);
-          if (out && typeof out === "object" && (out.image || out.artifact)) {
-            content = out.text;
+          if (name === "batch") {
+            out = await runBatch(args.calls, args.parallel);
+            images.push(...out.images);
+            artifacts.push(...out.artifacts);
+          } else {
+            out = await execCall(name, args);
             if (out.image) images.push({ name, url: out.image });
             if (out.cost) addCost(out.cost, settings2.imageModel || "image");
-            if (out.artifact) artifacts.push({ role: "artifact", ...out.artifact, id: "a" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5) });
-          } else {
-            content = typeof out === "string" ? out : JSON.stringify(out, null, 1);
+            if (out.artifact) artifacts.push({ role: "artifact", ...out.artifact, id: artifactId() });
           }
+          content = out.content;
         } catch (e) {
           if (e.name === "AbortError") throw e;
           content = "Error: " + (e.message || String(e));
         }
-        if (!callFailed(content)) doneCalls.add(callKey);
-        chat2.messages.push({ role: "tool", tool_call_id: call2.id, name, content: await capToolResult(settings2, platform.http, name, content) });
+        if (name !== "batch" && !callFailed(content)) doneCalls.add(callKey);
+        chat2.messages.push({ role: "tool", tool_call_id: call2.id, name, content: await capToolResult(settings2, platform.http, name, content, name === "batch" ? 24e3 : void 0) });
         hooks.onUpdate();
       }
       for (const a of artifacts) chat2.messages.push(a);
