@@ -2356,8 +2356,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     model: "~deepseek/deepseek-flash-latest",
     strongModel: "deepseek/deepseek-v4.1-flash",
     reasoning: "default",
-    providerSort: "price",
-    // OpenRouter routing: "price" (cheapest provider first), "throughput", "latency" or "default"
+    providerSort: "default",
+    // OpenRouter routing: "default" (its own latency/throughput balancing), "price" (cheapest - can be a slow unknown endpoint), "throughput", "latency"
     providerOrder: "",
     // own provider list, e.g. "Baidu,Ornn" (wins over providerSort when set)
     effortMap: {},
@@ -2429,6 +2429,11 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     if (!settings.permV2) {
       settings.confirmMode = "never";
       settings.permV2 = 1;
+      setTimeout(() => saveStore(), 0);
+    }
+    if (!settings.provSortV2) {
+      if (settings.providerSort === "price") settings.providerSort = "default";
+      settings.provSortV2 = 1;
       setTimeout(() => saveStore(), 0);
     }
     if (!settings.modelV2 && ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"].includes(settings.model)) {
@@ -5241,6 +5246,10 @@ ${text}
     if (!settings.compactV2) {
       if (Number(settings.compactAt) === 6e4) settings.compactAt = 3e4;
       settings.compactV2 = true;
+    }
+    if (!settings.provSortV2) {
+      if (settings.providerSort === "price") settings.providerSort = "default";
+      settings.provSortV2 = 1;
     }
     await saveStore();
     await checkHelper();

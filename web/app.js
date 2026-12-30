@@ -67,7 +67,7 @@ const DEFAULTS = {
   model: "~deepseek/deepseek-flash-latest",
   strongModel: "deepseek/deepseek-v4.1-flash",
   reasoning: "default",
-  providerSort: "price",   // OpenRouter routing: "price" (cheapest provider first), "throughput", "latency" or "default"
+  providerSort: "default", // OpenRouter routing: "default" (its own latency/throughput balancing), "price" (cheapest - can be a slow unknown endpoint), "throughput", "latency"
   providerOrder: "",       // own provider list, e.g. "Baidu,Ornn" (wins over providerSort when set)
   effortMap: {},   // thinking effort remembered per model (composer pill)
   ngnRate: 1400,   // ₦ per $1, for the per-chat cost chip
@@ -127,6 +127,9 @@ async function load() {
   settings = { ...DEFAULTS, ...(s.km_settings || {}) };
   // v1.5: full permission is the default (the user asked for no prompts). Switch old installs once.
   if (!settings.permV2) { settings.confirmMode = "never"; settings.permV2 = 1; setTimeout(() => saveStore(), 0); }
+  // 2026-12-30: "price" sort sent every call to the cheapest endpoint (often an obscure, queued one) and
+  // made replies take minutes. Old installs go back to OpenRouter's own balancing; the option stays.
+  if (!settings.provSortV2) { if (settings.providerSort === "price") settings.providerSort = "default"; settings.provSortV2 = 1; setTimeout(() => saveStore(), 0); }
   // 2026-12: the default main model moves to flash-latest - same family, tool-capable, 1M
   // context, but $0.026/$0.26/$0.0013 per M instead of $0.05/$0.48/$0.018. Only installs
   // still sitting on the old default are moved; a deliberately chosen model is left alone.
@@ -2432,6 +2435,7 @@ async function saveSettings() {
   if (!settings.compactAt) settings.compactAt = 30000;
   // One-time move off the old 60k default: 60k-token prompts were the whole bill.
   if (!settings.compactV2) { if (Number(settings.compactAt) === 60000) settings.compactAt = 30000; settings.compactV2 = true; }
+  if (!settings.provSortV2) { if (settings.providerSort === "price") settings.providerSort = "default"; settings.provSortV2 = 1; }
   await saveStore();
   await checkHelper();
   updateChips();

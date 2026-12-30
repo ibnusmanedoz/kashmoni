@@ -262,10 +262,10 @@
       <label>Summarise long chats after about … tokens<input id="s-compactAt" class="field" inputmode="numeric" placeholder="60000"></label>
       <label>Provider routing (which OpenRouter endpoint serves each call)
         <select id="s-providerSort" class="field">
-          <option value="price">Cheapest provider - recommended, about 5x cheaper</option>
+          <option value="default">OpenRouter's default balancing - recommended</option>
           <option value="throughput">Fastest provider - costs more</option>
           <option value="latency">Lowest latency - costs more</option>
-          <option value="default">OpenRouter's default balancing</option>
+          <option value="price">Cheapest provider - about 5x cheaper, can be slow</option>
         </select>
       </label>
       <label>Your own provider order (optional, wins over the list above)<input id="s-providerOrder" class="field" placeholder="e.g. Baidu,Ornn - leave empty to let the setting above choose"></label>
