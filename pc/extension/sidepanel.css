@@ -643,3 +643,45 @@ body.full-tab .messages, body.full-tab .composer { max-width: 900px; }
 .task-last.bad { color: var(--danger); }
 #task-form { border: 1px solid var(--border); background: var(--surface); border-radius: var(--r); padding: 12px; margin-bottom: 12px; box-shadow: var(--shadow-sm); }
 .hint.bad { color: var(--danger); }
+
+/* ---------- warm theme (styling only; delete this block to undo) ---------- */
+:root {
+  --serif: "Source Serif 4", "Iowan Old Style", "Noto Serif", Georgia, serif;
+  --r-sm: 9px; --r: 13px; --r-lg: 20px;
+  --bg: #21201d; --surface: #2a2925; --surface-2: #32302c; --surface-3: #3c3a35;
+  --border: #3b3934; --border-strong: #514e47;
+  --text: #eeece6; --text-2: #d5d2ca; --muted: #a8a49a; --subtle: #85817a;
+  --accent: #e08a68; --accent-hover: #eb9d7e; --accent-ink: #2a120a;
+  --accent-soft: rgba(224,138,104,.14); --accent-line: rgba(224,138,104,.40);
+  --user-bubble: #34322d; --code-bg: #191816;
+  --shadow: 0 6px 24px rgba(0,0,0,.22); --shadow-sm: 0 1px 2px rgba(0,0,0,.25);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #faf8f3; --surface: #fffefb; --surface-2: #f2efe8; --surface-3: #e9e5dc;
+    --border: #e6e2d8; --border-strong: #d2cdc0;
+    --text: #25231f; --text-2: #3d3a34; --muted: #69655c; --subtle: #8b867c;
+    --accent: #ad5435; --accent-hover: #934529; --accent-ink: #fff;
+    --accent-soft: rgba(173,84,53,.09); --accent-line: rgba(173,84,53,.35);
+    --user-bubble: #efebe2; --code-bg: #f3f0e9;
+    --shadow: 0 6px 24px rgba(60,48,30,.08); --shadow-sm: 0 1px 2px rgba(60,48,30,.08);
+  }
+}
+:root[data-theme="light"] {
+  --bg: #faf8f3; --surface: #fffefb; --surface-2: #f2efe8; --surface-3: #e9e5dc;
+  --border: #e6e2d8; --border-strong: #d2cdc0;
+  --text: #25231f; --text-2: #3d3a34; --muted: #69655c; --subtle: #8b867c;
+  --accent: #ad5435; --accent-hover: #934529; --accent-ink: #fff;
+  --accent-soft: rgba(173,84,53,.09); --accent-line: rgba(173,84,53,.35);
+  --user-bubble: #efebe2; --code-bg: #f3f0e9;
+  --shadow: 0 6px 24px rgba(60,48,30,.08); --shadow-sm: 0 1px 2px rgba(60,48,30,.08);
+}
+.msg.ai { font-family: var(--serif); line-height: 1.65; }
+.msg.ai code, .msg.ai pre { font-family: var(--mono); }
+.msg.ai .code-head, .msg.ai table, .msg.ai .meta { font-family: var(--font); }
+.welcome h1, .w-greet { font-family: var(--serif); font-weight: 500; }
+.composer-box { border-radius: 22px; background: var(--surface); box-shadow: var(--shadow); }
+.send { border-radius: 12px; }
+.work, .code, .confirm { border-radius: var(--r); }
+.suggest button { box-shadow: none; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
