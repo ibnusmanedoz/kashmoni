@@ -40,14 +40,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "1.8.0"
+VERSION = "1.7.3"
 CONFIG_DIR = Path.home() / ".kashmoni"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 SECRETS_FILE = CONFIG_DIR / "secrets.env"
 TRASH_DIR = CONFIG_DIR / "trash"            # automatic backups before risky commands (kept 7 days)
 TTS_CACHE = CONFIG_DIR / "tts-cache"        # cached MP3s for read-aloud
 TOOL_LOGS = CONFIG_DIR / "tool-logs"        # full output of tool results too long for the prompt
-NOTES_DIR = CONFIG_DIR / "project-notes"    # per-project lessons saved with the note tool
 TTS_DEFAULT_VOICE = "en-US-AvaMultilingualNeural"
 TTS_VOICES = {
     "en-US-AvaMultilingualNeural": "Ava — female, US (natural)",
@@ -155,16 +154,7 @@ def safe_path(rel, must_exist=False):
     if p != ws and ws not in p.parents:
         raise ValueError(f"Path is outside the workspace ({ws}): {rel}")
     if must_exist and not p.exists():
-        hint = ""
-        try:
-            if p.parent.is_dir():
-                import difflib
-                close = difflib.get_close_matches(p.name, [c.name for c in p.parent.iterdir()], n=3, cutoff=0.5)
-                if close:
-                    hint = " Did you mean: " + ", ".join(rel_to_ws(p.parent / c) for c in close) + "?"
-        except Exception:
-            pass
-        raise FileNotFoundError(f"Not found: {rel}.{hint}")
+        raise FileNotFoundError(f"Not found: {rel}")
     return p
 
 
@@ -2059,48 +2049,17 @@ def act_write(d):
     return {"ok": True, "path": rel_to_ws(p), "bytes": p.stat().st_size}
 
 
-def _edit_context(text, old):
-    """For a failed edit: show where the old text nearly matches, so the model sees what is really in the file."""
-    import difflib
-    tl = text.splitlines()
-    ol = [l for l in old.splitlines() if l.strip()]
-    if not ol or not tl:
-        return ""
-    norm_t, norm_o = [l.strip() for l in tl], [l.strip() for l in ol]
-    sm = difflib.SequenceMatcher(None, norm_t, norm_o, autojunk=False)
-    best = max(sm.get_matching_blocks(), key=lambda b: b.size)
-    if best.size >= 1:
-        a, b = max(0, best.a - 1), min(len(tl), best.a + len(ol) + 1)
-        w = max(3, len(str(b)))
-        excerpt = "\n".join(f"{i + 1:>{w}}| {tl[i]}" for i in range(a, b))
-        why = ("all lines match except indentation/spacing" if best.size == len(norm_o)
-               else f"{best.size} of {len(norm_o)} lines match; the rest differ by wording or indentation")
-        return f"Closest text is at line {best.a + 1} ({why}):\n{excerpt}\nCopy from this excerpt, including the exact indentation."
-    close = difflib.get_close_matches(norm_o[0], norm_t, n=3, cutoff=0.6)
-    if close:
-        return "No exact match. Lines in the file that look similar:\n" + "\n".join(f"  {c[:200]}" for c in close)
-    return f"No similar lines found. The first line you searched for was: {norm_o[0][:200]}"
-
-
 def act_edit(d):
     p = safe_path(d.get("path", ""), must_exist=True)
     text = p.read_text(encoding="utf-8", errors="replace")
     old, new = d.get("old", ""), d.get("new", "")
-    rel = rel_to_ws(p)
     if not old:
         raise ValueError("'old' text is empty")
     count = text.count(old)
     if count == 0:
-        ctx = _edit_context(text, old)
-        raise ValueError(f"'old' text was not found in {rel} ({len(text.splitlines())} lines). Copy the exact text from the file."
-                         + ("\n" + ctx if ctx else ""))
+        raise ValueError("'old' text was not found in the file. Read the file again and copy the exact text.")
     if count > 1 and not d.get("replace_all"):
-        at, i = [], text.find(old)
-        while i != -1 and len(at) < 8:
-            at.append(text.count("\n", 0, i) + 1)
-            i = text.find(old, i + 1)
-        raise ValueError(f"'old' text appears {count} times in {rel} (lines {', '.join(map(str, at))}{', …' if count > 8 else ''}). "
-                         "Add more surrounding text so it is unique, or set replace_all.")
+        raise ValueError(f"'old' text appears {count} times. Add more surrounding text so it is unique, or set replace_all.")
     text = text.replace(old, new) if d.get("replace_all") else text.replace(old, new, 1)
     p.write_text(text, encoding="utf-8")
     return {"ok": True, "path": rel_to_ws(p), "replacements": count if d.get("replace_all") else 1}
@@ -2142,199 +2101,6 @@ def act_list(d):
             if len(out) >= 800:
                 return {"ok": True, "path": rel_to_ws(root), "entries": out, "note": "truncated at 800 files"}
     return {"ok": True, "path": rel_to_ws(root), "entries": out}
-
-
-# ------------------------------------------------------------------ check / project notes
-CHECK_SKIP = {"node_modules", ".git", ".venv", "venv", "env", "__pycache__", "dist", "build", ".next",
-              ".nuxt", "target", ".gradle", ".idea", ".pytest_cache", "coverage", ".mypy_cache",
-              "site-packages", "vendor", ".cache"}
-CHECK_ERR_RE = re.compile(r"error|failed|failure|traceback|exception|panic:|not ok|assert|syntaxerror|\bfail\b|E\s+\w", re.I)
-
-
-def _walk_ext(root, exts, cap=400):
-    """Relative paths of files under root with one of the extensions, skipping vendor/build folders."""
-    out = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(x for x in dirnames if x not in CHECK_SKIP and (not x.startswith(".") or x in (".github", ".kashmoni")))
-        for name in sorted(filenames):
-            if name.lower().endswith(exts):
-                out.append(str((Path(dirpath) / name).relative_to(root)))
-                if len(out) >= cap:
-                    return out
-    return out
-
-
-def _detect_checks(root):
-    """Pick the real verification command(s) for the project in root. Returns [{"cmd", "why"}, …]."""
-    import json as _json
-    import importlib.util
-    have = lambda *names: next((shutil.which(n) for n in names if shutil.which(n)), None)
-    for script in (root / "check.sh", root / ".kashmoni" / "check.sh"):
-        if script.is_file():
-            return [{"cmd": f"bash {shlex_q(str(script.relative_to(root)))}", "why": f"{script.name}: the project's own check script"}]
-    pkg = root / "package.json"
-    if pkg.is_file() and have("npm"):
-        try:
-            scripts = (_json.loads(pkg.read_text(encoding="utf-8", errors="replace")).get("scripts") or {})
-        except Exception:
-            scripts = {}
-        for nm in ("check", "typecheck", "test", "lint", "build"):
-            body = str(scripts.get(nm) or "")
-            if not body or "no test specified" in body:
-                continue
-            cmd = "npm test --silent" if nm == "test" else f"npm run {nm} --silent"
-            return [{"cmd": cmd, "why": f'package.json script "{nm}"'}]
-    mk = root / "Makefile"
-    if mk.is_file():
-        mt = mk.read_text(encoding="utf-8", errors="replace")
-        for target in ("check", "test"):
-            if re.search(rf"^{target}\s*:(?!=)", mt, re.M):
-                return [{"cmd": f"make {target}", "why": f"Makefile target {target}"}]
-    if (root / "Cargo.toml").is_file() and have("cargo"):
-        return [{"cmd": "cargo check --message-format short", "why": "Rust project (Cargo.toml)"}]
-    if (root / "go.mod").is_file() and have("go"):
-        return [{"cmd": "go vet ./... && go build ./...", "why": "Go project (go.mod)"}]
-    # generic project: syntax/compile checks for every language present
-    plan = []
-    py = _walk_ext(root, (".py",))
-    tests = [f for f in py if f.split("/")[-1].startswith("test_") or f.split("/")[-1].endswith("_test.py")
-             or "/tests/" in f or f.startswith("tests/")]
-    if tests and importlib.util.find_spec("pytest"):
-        plan.append({"cmd": "python3 -m pytest -q -x --maxfail=3 --no-header -p no:cacheprovider",
-                     "why": f"pytest on {len(tests)} test file(s)"})
-    elif py:
-        skip = r"(\.git|node_modules|\.venv|venv|build|dist|__pycache__)/"
-        plan.append({"cmd": "python3 -m compileall -q -x " + shlex_q(skip) + " .", "why": f"Python syntax check ({len(py)} .py file(s))"})
-    js = _walk_ext(root, (".js", ".mjs", ".cjs"))
-    if js and have("node"):
-        plan.append({"cmd": "bad=0; n=0; while IFS= read -r f; do n=$((n+1)); out=$(node --check \"$f\" 2>&1) || { bad=1; echo \"SYNTAX FAIL $f\"; echo \"$out\" | head -6; }; "
-                            "done < <(find . -type f \\( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \\) -not -path '*/node_modules/*' -not -path '*/.git/*' "
-                            "-not -path '*/dist/*' -not -path '*/build/*' -not -path '*/vendor/*' | head -400); "
-                            "echo \"node --check: $n file(s) $([ $bad = 0 ] && echo ok || echo FAILED)\"; exit $bad",
-                     "why": f"node --check ({len(js)} .js file(s), no package.json script found)"})
-    for b in ("build-web.sh", "build.sh"):
-        if (root / b).is_file():
-            plan.append({"cmd": f"bash {shlex_q(b)}", "why": f"{b} exists"})
-    return plan
-
-
-def shlex_q(s):
-    import shlex
-    return shlex.quote(s)
-
-
-def _check_digest(out, passed, limit=1800):
-    """Small, useful slice of check output: errors with context when it failed, the tail when it passed."""
-    lines = out.splitlines()
-    if passed:
-        tail = [l for l in lines[-10:] if l.strip()]
-        t = "\n".join(tail)
-        return t if len(t) <= 700 else t[-700:]
-    hits = [i for i, l in enumerate(lines) if CHECK_ERR_RE.search(l)]
-    if not hits:
-        t = "\n".join(lines)
-        return t[:limit] + ("\n…" if len(t) > limit else "")
-    wins, last = [], -9
-    for i in hits:
-        a, b = max(0, i - 2), min(len(lines), i + 4)
-        if wins and a <= wins[-1][1]:
-            wins[-1][1] = max(wins[-1][1], b)
-        else:
-            wins.append([a, b])
-    parts, total = [], 0
-    for k, (a, b) in enumerate(wins):
-        chunk = "\n".join(lines[i][:300] for i in range(a, b))
-        if total and total + len(chunk) > limit:
-            parts.append(f"… {len(wins) - k} more error area(s) cut - raise the output with run_command or read the file")
-            break
-        parts.append(("…\n" + chunk) if k else chunk)
-        total += len(chunk)
-    tail = [l.strip() for l in lines[-6:] if l.strip()]
-    shown = "\n".join(parts)
-    if tail and any(t[:60] not in shown for t in tail):
-        parts.append("…\n" + "\n".join(tail))
-    return "\n".join(parts)
-
-
-def act_check(d):
-    """Run the project's real verification (tests / typecheck / lint / syntax check) and report pass or the first error."""
-    root = safe_path(d.get("path", ""))
-    if root.is_file():
-        root = root.parent
-    if not root.is_dir():
-        raise ValueError(f"Not a folder: {rel_to_ws(root)}")
-    want = str(d.get("command") or "").strip()
-    plan = [{"cmd": want, "why": "command you passed"}] if want else _detect_checks(root)
-    if not plan:
-        return {"ok": False, "found": False, "path": rel_to_ws(root),
-                "error": "No check could be detected in " + rel_to_ws(root) + ". Pass \"command\" with a verification command, or \"path\" pointing at the project folder."}
-    budget = max(30, min(int(d.get("timeout", 600)), 1800))
-    results, ok = [], True
-    t0 = time.time()
-    for item in plan:
-        start = time.time()
-        proc = subprocess.Popen(item["cmd"], shell=True, cwd=str(root), stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace",
-                                env=shell_env(), stdin=subprocess.DEVNULL, start_new_session=True, executable=SHELL)
-        try:
-            out = proc.communicate(timeout=max(5, budget - int(time.time() - t0)))[0]
-            code = proc.returncode
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except Exception:
-                proc.kill()
-            out = (proc.communicate()[0] or "") + "\n[timed out]"
-            code = None
-        passed = code == 0
-        results.append({"command": item["cmd"], "why": item["why"], "ok": passed, "exit_code": code,
-                        "seconds": round(time.time() - start, 1),
-                        "output": _check_digest(redact_text(out or ""), passed)})
-        if not passed:
-            ok = False
-            break
-    res = {"ok": ok, "found": True, "path": rel_to_ws(root), "checked": len(results), "results": results}
-    if ok and not want:
-        res["note"] = f"All {len(results)} check(s) passed. If you changed the project, this is your verification."
-    elif not ok:
-        res["note"] = ("Fix the first error shown, then call check again. "
-                       "Only report the task done after check passes.")
-    return res
-
-
-def _notes_file(key):
-    key = str(key or "").strip() or "_general"
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", key).strip("-")[:40] or "general"
-    return NOTES_DIR / f"{slug}-{hashlib.sha256(key.encode()).hexdigest()[:8]}.txt"
-
-
-def act_notes(d):
-    """Read the saved lessons for a project (key = project name or folder)."""
-    f = _notes_file(d.get("key", ""))
-    text = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else ""
-    return {"ok": True, "key": str(d.get("key", "")), "text": text,
-            "count": sum(1 for l in text.splitlines() if l.startswith("- "))}
-
-
-def act_note(d):
-    """Append one lesson to a project's notes file (or clear it). Lines are deduplicated and capped at 40."""
-    key = str(d.get("key", ""))
-    f = _notes_file(key)
-    NOTES_DIR.mkdir(parents=True, exist_ok=True)
-    text = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else ""
-    if d.get("clear"):
-        f.write_text("", encoding="utf-8")
-        return {"ok": True, "key": key, "cleared": True}
-    t = " ".join(str(d.get("text", "")).split())[:600]
-    if not t:
-        raise ValueError("text is empty")
-    line = "- " + t
-    lines = [l for l in text.splitlines() if l.strip()]
-    added = line not in lines
-    if added:
-        lines = (lines + [line])[-40:]
-        f.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {"ok": True, "key": key, "saved": t[:240], "already_saved": not added, "count": len(lines)}
 
 
 def act_delete(d):
@@ -3115,7 +2881,6 @@ ACTIONS = {
     "phone": act_phone,
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
-    "check": act_check, "notes": act_notes, "note": act_note,
     "clip": act_clip,
     "stop": act_stop, "procs": act_procs, "zip": act_zip, "upload": act_upload,
     "tts": act_tts, "voices": act_voices, "preview": act_preview,
