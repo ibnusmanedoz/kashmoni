@@ -3062,15 +3062,22 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     if (PLATFORM.showBrowser) PLATFORM.showBrowser();
     else if (PLATFORM.openExternal) PLATFORM.openExternal(url);
   }
+  var openLong = /* @__PURE__ */ new Set();
+  function foldable(text, i) {
+    const s = String(text || "");
+    if (s.length <= 400 && s.split("\n").length <= 8) return escapeHtml(s);
+    const key = `${current}:${i}`, open = openLong.has(key);
+    return `<div class="utext${open ? "" : " folded"}">${escapeHtml(s)}</div><button class="more-btn" type="button" data-more="${key}" aria-expanded="${open}">${open ? "Show less" : "Show more"}</button>`;
+  }
   function userBubble(m, i) {
     if (editingIdx === i && editingChat === current && !isRunning(current)) return editorBubble(m, i);
     const acts = versionSwitch(m, i) + msgActions(i, "user");
-    if (typeof m.content === "string") return `<div class="msg user">${escapeHtml(m.content)}${acts}</div>`;
+    if (typeof m.content === "string") return `<div class="msg user">${foldable(m.content, i)}${acts}</div>`;
     const text = m.display ?? m.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
     const imgs = m.content.filter((p) => p.type === "image_url").map((p) => `<img src="${p.image_url.url}" alt="">`).join("");
     const files = (m.attachments || []).filter((a) => a.kind !== "image").map((a) => `<span class="ufile">${escapeHtml(a.name)}</span>`).join("");
     const prevs = (m.previews || []).map((p) => docCardHtml({ url: p.url, fileKind: p.kind, title: p.title, pages: p.pages, size: p.size, path: p.path })).join("");
-    return `<div class="msg user">${escapeHtml(text)}${imgs ? `<div class="uimgs">${imgs}</div>` : ""}${files ? `<div class="ufiles">${files}</div>` : ""}${prevs ? `<div class="uprevs">${prevs}</div>` : ""}${acts}</div>`;
+    return `<div class="msg user">${foldable(text, i)}${imgs ? `<div class="uimgs">${imgs}</div>` : ""}${files ? `<div class="ufiles">${files}</div>` : ""}${prevs ? `<div class="uprevs">${prevs}</div>` : ""}${acts}</div>`;
   }
   function messageText(m) {
     if (!m) return "";
@@ -3755,6 +3762,8 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     c.updated = Date.now();
     $("input").value = "";
     autosize();
+    keepDraft();
+    if (PLATFORM.name === "android") $("input").blur();
     render();
     saveChats();
     kmtrace("send rendered+saved");
@@ -5991,6 +6000,23 @@ Fix the code and call create_3d_model again.`;
       }
     };
   }
+  var DRAFT_KEY = "km_unsent";
+  function keepDraft() {
+    try {
+      localStorage.setItem(DRAFT_KEY, $("input").value);
+    } catch {
+    }
+  }
+  function restoreDraft() {
+    try {
+      const t = localStorage.getItem(DRAFT_KEY);
+      if (t && !$("input").value) {
+        $("input").value = t;
+        autosize();
+      }
+    } catch {
+    }
+  }
   function autosize() {
     const t = $("input");
     t.style.height = "auto";
@@ -6190,6 +6216,8 @@ Fix the code and call create_3d_model again.`;
       if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
     });
     $("input").addEventListener("input", autosize);
+    $("input").addEventListener("input", keepDraft);
+    restoreDraft();
     $("input").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
         e.preventDefault();
@@ -6289,6 +6317,21 @@ Fix the code and call create_3d_model again.`;
       }
     };
     $("messages").addEventListener("click", (e) => {
+      const more = e.target.closest("[data-more]");
+      if (more) {
+        const box = more.previousElementSibling, open = box.classList.contains("folded");
+        box.classList.toggle("folded", !open);
+        more.textContent = open ? "Show less" : "Show more";
+        more.setAttribute("aria-expanded", String(open));
+        if (open) {
+          openLong.add(more.dataset.more);
+          follow = false;
+        } else {
+          openLong.delete(more.dataset.more);
+          more.parentElement.scrollIntoView({ block: "nearest" });
+        }
+        return;
+      }
       const o3 = e.target.closest("[data-open3d]"), gl = e.target.closest("[data-glb]"), cd = e.target.closest("[data-code3d]");
       const di = e.target.closest("[data-dlimg]"), fu = e.target.closest("[data-full]");
       if (o3) {

@@ -685,3 +685,7 @@ body.full-tab .messages, body.full-tab .composer { max-width: 900px; }
 .work, .code, .confirm { border-radius: var(--r); }
 .suggest button { box-shadow: none; }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- long sent messages fold ---------- */
+.msg.user .utext.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.msg.user .more-btn { display: block; background: none; border: 0; padding: 8px 0 2px; font: inherit; font-size: 13px; font-weight: 600; color: var(--accent); cursor: pointer; }
