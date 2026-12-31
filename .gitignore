@@ -5,3 +5,4 @@ __pycache__/
 *.jks
 *.keystore
 kashmoni-signing.jks
+node_modules/

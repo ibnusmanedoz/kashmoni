@@ -447,6 +447,8 @@ async function helper(ctx, action, body = {}) {
     r = await (ctx.http || fetch)(helperUrl.replace(/\/$/, "") + "/" + action, {
       method: "POST", headers: { "Content-Type": "application/json", "X-KashMoni-Token": helperToken },
       body: JSON.stringify(body), signal: ctx.signal,
+      // Seconds the phone app waits (browsers ignore this). A long command gets its own limit plus a margin.
+      timeout: Math.max(300, (Number(body.timeout) || 0) + 60),
     });
   } catch (e) {
     if (e.name === "AbortError") throw e;

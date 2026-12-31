@@ -24,8 +24,19 @@ const PLATFORM = {
   // In front of the user = panel visible AND this browser window focused. The side panel stays
   // open while you browse other tabs, so visibility alone would mean "always there".
   visible: () => document.visibilityState === "visible" && document.hasFocus(),
+  copy: (t) => navigator.clipboard.writeText(t),
+  text: {
+    icon: "icons/icon128.png",
+    helperDown: "Helper not running. Start kashmoni_helper.py",
+    helperUnreachable: "Can't reach the helper. Start it with:  python3 kashmoni_helper.py",
+    chatBlurb: "Ask me anything. I can read and control your browser, search the web and get things done.",
+    summarise: ["Look at the page I'm on and summarise it.", "Summarise this page"],
+    debug: ["Debug the page I'm on: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.", "Debug this page"],
+  },
 };
 
+// Web requests: the phone app goes through Android (no browser CORS limits), the extension uses fetch.
+const netFetch = (url, opts) => (PLATFORM.http || fetch)(url, opts);
 const $ = (id) => document.getElementById(id);
 // Line icons (inline SVG, inherit the text colour)
 const ICON = {
@@ -416,16 +427,16 @@ async function checkHelper() {
     return;
   }
   try {
-    const r = await fetch(settings.helperUrl.replace(/\/$/, "") + "/info", {
+    const r = await netFetch(settings.helperUrl.replace(/\/$/, "") + "/info", {
       method: "POST", headers: { "X-KashMoni-Token": settings.helperToken, "Content-Type": "application/json" }, body: "{}",
-      signal: AbortSignal.timeout(2500),
+      timeout: 4, signal: PLATFORM.http ? undefined : AbortSignal.timeout(2500),
     });
     const j = await r.json();
     helperOk = !!j.ok;
     helperAt = helperOk ? Date.now() : 0;
     chip.title = helperOk ? `Workspace: ${j.workspace}` : (j.error || "Helper error");
   } catch {
-    helperOk = false; helperAt = 0; chip.title = "Helper not running. Start kashmoni_helper.py";
+    helperOk = false; helperAt = 0; chip.title = PLATFORM.text.helperDown;
   }
   chip.className = "chip ghost " + (helperOk ? "on" : "off");
   chip.textContent = helperOk ? "Workspace connected" : "Workspace off";
@@ -806,10 +817,10 @@ function showStatusOfCurrent() {
 const HOME_TABS = {
   chat: {
     label: "Chat",
-    blurb: "Ask me anything. I can read and control your browser, search the web and get things done.",
+    blurb: PLATFORM.text.chatBlurb,
     tips: [
-      ["Look at the page I'm on and summarise it.", "Summarise this page"],
-      ["Debug the page I'm on: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.", "Debug this page"],
+      PLATFORM.text.summarise,
+      PLATFORM.text.debug,
       ["Search the web for today's top tech news and give me 5 bullet points with links.", "Search the web"],
       ["Read my phone's notifications and tell me what needs my attention.", "Check my notifications"],
     ],
@@ -830,7 +841,7 @@ function homeTab() { return HOME_TABS[settings.homeTab] ? settings.homeTab : "ch
 function welcomeHtml() {
   const tab = homeTab(), t = HOME_TABS[tab], proj = activeProject();
   return `<div class="welcome">
-    <div class="w-head"><img src="icons/icon128.png" alt=""><span class="w-eyebrow">Kash Moni AI</span></div>
+    <div class="w-head"><img src="${PLATFORM.text.icon}" alt=""><span class="w-eyebrow">Kash Moni AI</span></div>
     <h1 class="w-greet">${greetWord()}, Kash</h1>
     <div class="w-tabs" role="tablist">${Object.keys(HOME_TABS).map((k) => `<button class="w-tab${k === tab ? " on" : ""}" role="tab" aria-selected="${k === tab}" data-home-tab="${k}">${HOME_TABS[k].label}</button>`).join("")}</div>
     <p class="w-blurb">${t.blurb}${tab === "code" && proj ? ` <span class="w-proj">Working in ${escapeHtml(proj.name)}</span>` : ""}</p>
@@ -1360,7 +1371,7 @@ function logUsage(amount, model, inTok, outTok, cachedTok) {
     if (!helperUrl || !helperToken) return;
     let v = "";
     try { v = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || ""; } catch (e) {}
-    fetch(helperUrl.replace(/\/$/, "") + "/usage", {
+    netFetch(helperUrl.replace(/\/$/, "") + "/usage", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-KashMoni-Token": helperToken },
       body: JSON.stringify({ v, model: model || "", in: inTok, out: outTok, cached: cachedTok, cost: amount }),
@@ -2454,7 +2465,7 @@ async function loadModels() {
   const out = $("s-key-result");
   out.className = "hint"; out.textContent = "Loading models…";
   try {
-    const j = await (await fetch("https://openrouter.ai/api/v1/models")).json();
+    const j = await (await netFetch("https://openrouter.ai/api/v1/models")).json();
     const models = (j.data || []).filter((m) => (m.supported_parameters || []).includes("tools"));
     $("model-list").innerHTML = models.map((m) => {
       const p = m.pricing || {};
@@ -2469,14 +2480,14 @@ async function testKey() {
   const key = $("s-apiKey").value.trim();
   out.className = "hint"; out.textContent = "Checking…";
   try {
-    const r = await fetch("https://openrouter.ai/api/v1/key", { headers: { Authorization: "Bearer " + key } });
+    const r = await netFetch("https://openrouter.ai/api/v1/key", { headers: { Authorization: "Bearer " + key } });
     const j = await r.json();
     if (!r.ok) throw new Error((j.error && j.error.message) || r.status);
     const d = j.data || {};
     const left = d.limit_remaining != null ? `, key limit left: $${Number(d.limit_remaining).toFixed(2)}` : "";
     let credits = "";
     try {
-      const c = await (await fetch("https://openrouter.ai/api/v1/credits", { headers: { Authorization: "Bearer " + key } })).json();
+      const c = await (await netFetch("https://openrouter.ai/api/v1/credits", { headers: { Authorization: "Bearer " + key } })).json();
       if (c.data) credits = `\nBalance: $${(c.data.total_credits - c.data.total_usage).toFixed(2)}`;
     } catch { /* optional */ }
     out.className = "hint ok"; out.textContent = `Key works. Used so far: $${Number(d.usage || 0).toFixed(4)}${left}${credits}`;
@@ -2487,14 +2498,14 @@ async function testHelper() {
   out.className = "hint"; out.textContent = "Checking…";
   const url = $("s-helperUrl").value.trim().replace(/\/$/, ""), tok = $("s-helperToken").value.trim();
   try {
-    const r = await fetch(url + "/info", { method: "POST", headers: { "X-KashMoni-Token": tok, "Content-Type": "application/json" }, body: "{}" });
+    const r = await netFetch(url + "/info", { method: "POST", headers: { "X-KashMoni-Token": tok, "Content-Type": "application/json" }, body: "{}", timeout: 5 });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || "error");
     const tools = Object.entries(j.tools).map(([k, v]) => `${v ? "✓" : "✗"} ${k}`).join("  ");
     out.className = "hint ok"; out.textContent = `Connected. Workspace: ${j.workspace}\n${tools}`;
   } catch (e) {
     out.className = "hint bad";
-    out.textContent = /fetch/i.test(e.message) ? "Can't reach the helper. Start it with:  python3 kashmoni_helper.py" : "Helper error: " + e.message;
+    out.textContent = /fetch/i.test(e.message) ? PLATFORM.text.helperUnreachable : "Helper error: " + e.message;
   }
 }
 
@@ -2638,7 +2649,7 @@ function dataUrlToBlob(u) {
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
   return new Blob([arr], { type: mime });
 }
-async function copyToClipboard(t) { try { await navigator.clipboard.writeText(t); setStatus("Copied to clipboard"); } catch { setStatus("Could not copy"); } }
+async function copyToClipboard(t) { try { await PLATFORM.copy(t); setStatus("Copied to clipboard"); } catch { setStatus("Could not copy"); } }
 const slug = (t) => String(t || "model").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "model";
 
 // One hidden viewer (for the AI's renders and exports) + the overlay viewer for the user.
@@ -3127,7 +3138,7 @@ function wire() {
     const copy = e.target.closest(".copy");
     if (copy) {
       const code = copy.closest(".code").querySelector("code").innerText;
-      navigator.clipboard.writeText(code).then(() => { copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200); });
+      PLATFORM.copy(code).then(() => { copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200); });
     }
   });
   $("messages").addEventListener("keydown", (e) => {

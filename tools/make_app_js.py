@@ -39,6 +39,15 @@ const PLATFORM = {
   screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
   notify: (title, body, tag) => native.notify(title, body, tag), // "task finished" notification
   visible: () => native.isForeground(), // true while the app's screen is in front of the user
+  copy: async (t) => copyText(t),
+  text: {
+    icon: "icon.png",
+    helperDown: "Helper not reachable. Start it in Termux with: kashmoni",
+    helperUnreachable: "Can't reach the helper. In Termux run:  kashmoni",
+    chatBlurb: "Ask me anything. I can use the built-in browser, search the web and get things done.",
+    summarise: ["Look at the page open in the built-in browser and summarise it.", "Summarise a page"],
+    debug: ["Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.", "Debug this page"],
+  },
 };
 // Called from Java when the app goes to the background: write a pending change right now.
 window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
@@ -60,27 +69,6 @@ function chat() {''')
 rep('''async function saveStore() { await chrome.storage.local.set({ km_settings: settings }); }''', '''async function saveStore() { saveAll(); }''')
 # the delayed settings save (after every model call) joins the chat save instead of writing everything twice
 rep('''function saveStoreSoon() { clearTimeout(storeTimer); storeTimer = setTimeout(() => saveStore(), 800); }''', '''function saveStoreSoon() { saveChats(); }''')
-# cost logging to the PC helper: plain fetch() is blocked by CORS on the phone (file:// origin)
-rep(r'''    fetch(helperUrl.replace(/\/$/, "") + "/usage", {''', r'''    native.http(helperUrl.replace(/\/$/, "") + "/usage", {''')
-rep('''    const r = await fetch(settings.helperUrl.replace(/\\/$/, "") + "/info", {
-      method: "POST", headers: { "X-KashMoni-Token": settings.helperToken, "Content-Type": "application/json" }, body: "{}",
-      signal: AbortSignal.timeout(2500),
-    });''', '''    const r = await native.http(settings.helperUrl.replace(/\\/$/, "") + "/info", {
-      method: "POST", headers: { "X-KashMoni-Token": settings.helperToken, "Content-Type": "application/json" }, body: "{}",
-      timeout: 4,
-    });''')
-rep('''chip.title = "Helper not running. Start kashmoni_helper.py";''', '''chip.title = "Helper not reachable. Start it in Termux with: kashmoni";''')
-rep('''const j = await (await fetch("https://openrouter.ai/api/v1/models")).json();''', '''const j = await (await native.http("https://openrouter.ai/api/v1/models")).json();''')
-rep('''const r = await fetch("https://openrouter.ai/api/v1/key", { headers: { Authorization: "Bearer " + key } });''', '''const r = await native.http("https://openrouter.ai/api/v1/key", { headers: { Authorization: "Bearer " + key } });''')
-rep('''const c = await (await fetch("https://openrouter.ai/api/v1/credits", { headers: { Authorization: "Bearer " + key } })).json();''', '''const c = await (await native.http("https://openrouter.ai/api/v1/credits", { headers: { Authorization: "Bearer " + key } })).json();''')
-rep('''const r = await fetch(url + "/info", { method: "POST", headers: { "X-KashMoni-Token": tok, "Content-Type": "application/json" }, body: "{}" });''', '''const r = await native.http(url + "/info", { method: "POST", headers: { "X-KashMoni-Token": tok, "Content-Type": "application/json" }, body: "{}", timeout: 5 });''')
-rep('''out.textContent = /fetch/i.test(e.message) ? "Can't reach the helper. Start it with:  python3 kashmoni_helper.py" : "Helper error: " + e.message;''', '''out.textContent = /fetch/i.test(e.message) ? "Can't reach the helper. In Termux run:  kashmoni" : "Helper error: " + e.message;''')
-rep('''<img src="icons/icon128.png" alt="">''', '''<img src="icon.png" alt="">''')
-rep('''blurb: "Ask me anything. I can read and control your browser, search the web and get things done.",''', '''blurb: "Ask me anything. I can use the built-in browser, search the web and get things done.",''')
-rep('''["Look at the page I'm on and summarise it.", "Summarise this page"],''', '''["Look at the page open in the built-in browser and summarise it.", "Summarise a page"],''')
-rep('''["Debug the page I'm on: check the console errors''', '''["Debug the page open in the built-in browser: check the console errors''')
-rep('''      navigator.clipboard.writeText(code).then(() => { copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200); });''',
-    '''      copyText(code); copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200);''')
 # home page setting (Android only)
 rep('''  customInstructions: "",
   connections: [],''', '''  customInstructions: "",
@@ -126,7 +114,5 @@ rep('''async function saveBlob(blob, name) {
   const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(blob); });
   try { const where = await native.saveFile("KashMoni/" + name, b64); setStatus("Saved to " + where); } catch (e) { setStatus("Save failed: " + e.message); }
 }''')
-rep('''async function copyToClipboard(t) { try { await navigator.clipboard.writeText(t); setStatus("Copied to clipboard"); } catch { setStatus("Could not copy"); } }''',
-    '''async function copyToClipboard(t) { copyText(t); }''')
 open("web/app.js", "w").write(s)
 print("web/app.js generated from " + SRC + "")
