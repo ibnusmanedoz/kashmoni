@@ -1,4 +1,5 @@
 """Generates web/app.js (Android UI) from the extension's sidepanel.js so both stay in sync."""
+import re
 import sys
 SRC = sys.argv[1] if len(sys.argv) > 1 else "../kashmoni-ai/extension/sidepanel.js"
 s = open(SRC).read()
@@ -55,6 +56,13 @@ window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
 window.KMResume = () => { try { render(); kickTyping(); } catch { /* ignore */ } };
 
 ''' + s[end:]
+
+# The Android header must import every agent.js helper the shared UI uses
+# (missing ones showed up at runtime as "compactChat is not defined").
+_need = [n for n in ["runAgent", "fixDangling", "compactChat", "callModel"] if re.search(r"\b" + n + r"\b", s)]
+_hdr = 'import { runAgent, fixDangling } from "./shared/agent.js";'
+assert _hdr in s, "agent import line not found in the Android header"
+s = s.replace(_hdr, "import { " + ", ".join(_need) + ' } from "./shared/agent.js";', 1)
 rep('''async function load() {
   const s = await chrome.storage.local.get(["km_settings", "km_chats", "km_current"]);''', '''async function load() {
   const s = native.loadState();''')
