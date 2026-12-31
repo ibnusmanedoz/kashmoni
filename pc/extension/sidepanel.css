@@ -364,6 +364,8 @@ textarea#input::placeholder { color: var(--subtle); }
 .att button { background: none; border: 0; color: var(--subtle); padding: 0 2px; }
 .att button:hover { color: var(--danger); }
 .att.loading { opacity: .55; }
+.att.err { border-color: var(--danger); }
+.att.err span { color: var(--danger); }
 .msg.user .uimgs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .msg.user .uimgs img { max-width: 160px; max-height: 160px; border-radius: 10px; display: block; }
 .msg.user .ufiles { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }

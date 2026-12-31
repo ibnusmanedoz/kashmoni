@@ -2518,6 +2518,7 @@ const MAX_TEXT = 150000;
 function kmtrace(...a) { try { console.info("KMTRACE " + a.join(" ")); } catch (e) { } }
 function fileKind(f) {
   if (/^image\/(png|jpe?g|webp|gif|bmp)$/i.test(f.type)) return "image";
+  if (/^video\//i.test(f.type) || /\.(mp4|m4v|mov|webm|mkv|3gp|avi)$/i.test(f.name || "")) return "video";
   if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) return "pdf";
   if (/^text\//.test(f.type) || /json|xml|javascript|x-sh|yaml|sql/.test(f.type) || TEXT_EXT.test(f.name) || /^(dockerfile|makefile|readme)$/i.test(f.name)) return "text";
   return "binary";
@@ -2586,27 +2587,121 @@ async function shrinkImage(f) {
 }
 function sizeText(n) { return n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB"; }
 
+const VIDEO_MAX = 300e6;   // videos up to 300 MB can be attached: only sampled frames are kept
+// A model cannot play a video, so sample it into ONE contact sheet: N frames spread evenly over
+// the whole clip, tiled in reading order and each stamped with its timestamp. The <video> element
+// streams the file (nothing is read into a JS string) and only the tiles touch a canvas, so a
+// 100 MB phone clip costs the WebView almost nothing.
+async function videoSheet(f) {
+  kmtrace("video start", f.name, f.size, f.type);
+  const url = URL.createObjectURL(f);
+  const v = document.createElement("video");
+  v.muted = true; v.playsInline = true; v.preload = "auto";
+  // The element must be IN the page: a detached (or display:none) <video> suspends its loader, and
+  // then seeking stalls for 10 s+ per frame while the tab is hidden. 4px, invisible, in the corner.
+  v.style.cssText = "position:fixed;left:0;top:0;width:4px;height:4px;opacity:.01;pointer-events:none;z-index:-1";
+  let cv = null;
+  // Wait for the decoder to paint the frame we just seeked to. rAF is paused while the tab /
+  // WebView is hidden (phone backgrounded, browser tab open), so never depend on it alone.
+  const frame = () => new Promise((r) => {
+    let done = false;
+    const fin = () => { if (!done) { done = true; r(); } };
+    requestAnimationFrame(() => requestAnimationFrame(fin));
+    setTimeout(fin, 150);
+  });
+  try {
+    document.body.appendChild(v);
+    v.src = url;
+    await new Promise((res, rej) => {
+      const to = setTimeout(() => rej(new Error("the video took too long to open")), 30000);
+      v.onloadedmetadata = () => { clearTimeout(to); res(); };
+      v.onerror = () => { clearTimeout(to); rej(new Error("this video format cannot be decoded here")); };
+    });
+    const dur = v.duration, vw = v.videoWidth, vh = v.videoHeight;
+    if (!isFinite(dur) || dur <= 0) throw new Error("the video has no duration");
+    if (!vw || !vh) throw new Error("the video has no picture");
+    kmtrace("video meta", f.name, dur.toFixed(1) + "s", vw + "x" + vh);
+    const N = dur <= 10 ? 4 : dur <= 25 ? 6 : dur <= 70 ? 9 : 12;
+    const cols = N <= 4 ? 2 : 3, rows = Math.ceil(N / cols);
+    const area = 1.2e6 / (cols * rows);            // keep the whole sheet about 1.2 megapixels
+    let tw = Math.round(Math.min(720, Math.sqrt(area * (vw / vh))));
+    let th = Math.round(tw * (vh / vw));
+    tw = Math.max(160, tw); th = Math.max(160, th);
+    cv = document.createElement("canvas");
+    cv.width = cols * tw; cv.height = rows * th;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#111"; g.fillRect(0, 0, cv.width, cv.height);
+    const fs = Math.max(12, Math.round(tw / 12));
+    g.font = "bold " + fs + "px sans-serif";
+    g.textBaseline = "top";
+    for (let i = 0; i < N; i++) {
+      const t = Math.max(0, Math.min(dur - 0.05, (dur * (i + 0.5)) / N));
+      await new Promise((res, rej) => {
+        const to = setTimeout(() => rej(new Error("seeking the video timed out")), 20000);
+        const done = () => { clearTimeout(to); v.removeEventListener("seeked", done); res(); };
+        v.addEventListener("seeked", done);
+        try { v.currentTime = t; } catch (e) { clearTimeout(to); v.removeEventListener("seeked", done); rej(e); }
+      });
+      await frame();                                // let the decoder paint that frame
+      const x = (i % cols) * tw, y = Math.floor(i / cols) * th;
+      g.drawImage(v, x, y, tw, th);
+      const label = t.toFixed(t < 10 ? 1 : 0) + "s";
+      const lw = Math.ceil(g.measureText(label).width) + 10;
+      g.fillStyle = "rgba(0,0,0,.62)"; g.fillRect(x, y, lw, fs + 8);
+      g.fillStyle = "#fff"; g.fillText(label, x + 5, y + 4);
+      kmtrace("video frame", i, t.toFixed(1));
+    }
+    const sheet = cv.toDataURL("image/jpeg", 0.78);
+    const tc = document.createElement("canvas");
+    const ts = Math.min(1, 220 / Math.max(cv.width, cv.height));
+    tc.width = Math.round(cv.width * ts); tc.height = Math.round(cv.height * ts);
+    tc.getContext("2d").drawImage(cv, 0, 0, tc.width, tc.height);
+    const thumb = tc.toDataURL("image/jpeg", 0.6);
+    tc.width = tc.height = 0;
+    kmtrace("video done", f.name, N + " frames", cv.width + "x" + cv.height, sheet.length);
+    return { sheet, thumb, duration: dur, w: vw, h: vh, n: N };
+  } finally {
+    try { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); } catch (e) { /* already gone */ }
+    try { if (cv) cv.width = cv.height = 0; } catch (e) { /* already gone */ }
+    try { URL.revokeObjectURL(url); } catch (e) { /* already gone */ }
+  }
+}
+
 async function addFiles(list) {
   kmtrace("addFiles", list.length, [...list].map((f) => `${f.name}|${f.size}|${f.type}`).join(" ; "));
   for (const f of [...list]) {
-    if (f.size > 50e6) { setStatus(`${f.name} is over 50 MB - skipped`); continue; }
-    const item = { name: f.name || "pasted-image.png", size: f.size, kind: fileKind(f), loading: true };
+    const kind = fileKind(f);
+    const limit = kind === "video" ? VIDEO_MAX : 50e6;
+    if (f.size > limit) {
+      // keep it as a visible red chip: a status line the user never sees is why "it didn't attach"
+      const msg = `too big to attach (${sizeText(f.size)}; the limit is ${sizeText(limit)})`;
+      setStatus(`${f.name} is ${msg}`);
+      pendingFiles.push({ name: f.name || "file", size: f.size, kind, error: msg, loading: false });
+      renderAttachments();
+      continue;
+    }
+    const item = { name: f.name || "pasted-image.png", size: Math.round(f.size), kind, loading: true };
     pendingFiles.push(item);
     renderAttachments();
     try {
       if (item.kind === "image") { const r = await shrinkImage(f); item.dataUrl = r.dataUrl; item.thumb = r.thumb; item.w = r.w; item.h = r.h; }
+      else if (item.kind === "video") { const r = await videoSheet(f); item.frames = r.sheet; item.thumb = r.thumb; item.duration = r.duration; item.w = r.w; item.h = r.h; item.n = r.n; }
       else if (item.kind === "text") { item.text = await readAs(f, "text"); if (item.text.length > MAX_TEXT) item.text = item.text.slice(0, MAX_TEXT) + "\n...[file cut at 150,000 characters]"; }
       else item.dataUrl = await readAs(f, "data");
     } catch (e) { item.error = e.message; }
     item.loading = false;
-    kmtrace("addFiles item", item.name, item.kind, item.error || "ok", (item.dataUrl || item.text || "").length);
+    kmtrace("addFiles item", item.name, item.kind, item.error || "ok", (item.frames || item.dataUrl || item.text || "").length);
     renderAttachments();
   }
 }
 function renderAttachments() {
   const row = $("attach-row");
   row.classList.toggle("hidden", !pendingFiles.length);
-  row.innerHTML = pendingFiles.map((f, i) => `<div class="att ${f.loading ? "loading" : ""}">${f.kind === "image" && (f.thumb || f.dataUrl) ? `<img src="${f.thumb || f.dataUrl}" alt="">` : `<span class="att-ico">${ICON.file}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span><button data-unattach="${i}" title="Remove">✕</button></div>`).join("");
+  row.innerHTML = pendingFiles.map((f, i) => {
+    const img = (f.kind === "image" || f.kind === "video") && (f.thumb || f.frames || f.dataUrl);
+    const tip = f.error ? `${f.name} - ${f.error}` : f.name;
+    return `<div class="att ${f.loading ? "loading" : ""}${f.error ? " err" : ""}" title="${escapeHtml(tip)}">${img ? `<img src="${f.thumb || f.frames || f.dataUrl}" alt="">` : `<span class="att-ico">${ICON.file}</span>`}<span title="${escapeHtml(f.name)}">${escapeHtml(f.name)}${f.error ? " ⚠" : ""}</span><button data-unattach="${i}" title="Remove">✕</button></div>`;
+  }).join("");
 }
 async function buildUserMessage(text, files) {
   const parts = [{ type: "text", text: text || "(Please look at the attached file" + (files.length > 1 ? "s" : "") + ".)" }];
@@ -2614,6 +2709,12 @@ async function buildUserMessage(text, files) {
   for (const f of files) {
     if (f.error) { parts.push({ type: "text", text: `[Attachment "${f.name}" could not be read: ${f.error}]` }); continue; }
     if (f.kind === "image") { parts.push({ type: "image_url", image_url: { url: f.dataUrl } }); continue; }
+    if (f.kind === "video") {
+      const phone = PLATFORM.name === "android" ? ` The original file is still in the phone's storage under this name - the workspace helper can find it with find /sdcard -name '${f.name}' and read it with ffprobe/ffmpeg if a closer look at one moment is really needed.` : "";
+      parts.push({ type: "image_url", image_url: { url: f.frames } });
+      parts.push({ type: "text", text: `[Attached video "${f.name}": ${Math.round(f.duration)} s, ${f.w}x${f.h}, ${sizeText(f.size)}. The picture just above is ONE contact sheet of ${f.n} frames sampled evenly from the start to the end of the video - read the tiles left to right, top to bottom, in order; each tile is stamped with its timestamp in seconds. You cannot play the video itself, so work from these frames.${phone}]` });
+      continue;
+    }
     if (f.kind === "text") { parts.push({ type: "text", text: `Attached file: ${f.name}\n\`\`\`\n${f.text}\n\`\`\`` }); continue; }
     if (f.kind === "pdf") parts.push({ type: "file", file: { filename: f.name, file_data: f.dataUrl } });
     if (!helperOk) {
