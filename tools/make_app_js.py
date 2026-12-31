@@ -50,12 +50,19 @@ const PLATFORM = {
     debug: ["Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.", "Debug this page"],
   },
 };
+// Web requests: the phone app goes through Android (no browser CORS limits), the extension uses fetch.
+const netFetch = (url, opts) => (PLATFORM.http || fetch)(url, opts);
 // Called from Java when the app goes to the background: write a pending change right now.
 window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
 // Called from Java when the app comes back: paint what arrived while it was off screen.
 window.KMResume = () => { try { render(); kickTyping(); } catch { /* ignore */ } };
 
 ''' + s[end:]
+
+# netFetch is defined just above "const $ = (id)" in sidepanel.js, i.e. inside the part this script
+# replaces - so the generated header above must define it. Without it every HTTP call (helper Test,
+# OpenRouter) threw "netFetch is not defined", which the UI showed as "Can't reach the helper".
+assert "const netFetch" in s, "netFetch missing from the Android header"
 
 # The Android header must import every agent.js helper the shared UI uses
 # (missing ones showed up at runtime as "compactChat is not defined").

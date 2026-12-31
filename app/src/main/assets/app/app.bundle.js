@@ -1326,7 +1326,7 @@ ${settings2.customInstructions ? "\n## User's custom instructions\n" + settings2
       for (const k of Object.keys(it)) if (!(k in prev)) prev[k] = it[k];
     }
   }
-  async function callModel2(settings2, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
+  async function callModel(settings2, model, messages, tools, signal, platform, onDelta, maxTries = 3) {
     const body = { model, messages, usage: { include: true }, stream: true };
     if (tools && tools.length) {
       body.tools = tools;
@@ -1539,7 +1539,7 @@ ${rest.length} older unrelated memories (${rest.map((m) => m.id).join(", ")}) ar
     }
     const prompt = `${chat2.summary ? "Earlier summary:\n" + chat2.summary.text + "\n\n" : ""}Conversation to summarise:
 ${lines.join("\n").slice(0, 6e4)}`;
-    const res = await callModel2(settings2, model, [
+    const res = await callModel(settings2, model, [
       { role: "system", content: "Summarise this conversation between a user and their AI agent so the agent can continue the work. Keep: the user's goals and preferences, decisions made, files/folders/URLs/commands that matter, what was built or changed, current state, open problems and next steps. Be specific and compact (max ~400 words). Plain text." },
       { role: "user", content: prompt }
     ], [], signal, platform, null);
@@ -1548,12 +1548,31 @@ ${lines.join("\n").slice(0, 6e4)}`;
     chat2.lastCompact = { len: chat2.messages.length, at: Date.now() };
     return chat2.summary || null;
   }
+  async function compactChat(chat2, settings2, model, platform, signal, hooks) {
+    if (!chat2 || !Array.isArray(chat2.messages) || chat2.messages.length < 4) return null;
+    const h = { onStatus: () => {
+    }, ...hooks || {} };
+    try {
+      return await maybeCompact(chat2, settings2, model, platform, signal, h, true);
+    } catch (e) {
+      if (e && e.name === "AbortError") throw e;
+      const alt = [settings2.fallbackModel, settings2.model, settings2.strongModel].find((m) => m && m !== model);
+      const retryModel = alt || model;
+      h.onStatus(`Summary failed on ${model} — retrying with ${retryModel}…`);
+      if (!alt) await new Promise((r) => setTimeout(r, 2e3));
+      try {
+        return await maybeCompact(chat2, settings2, retryModel, platform, signal, h, true);
+      } catch (e2) {
+        throw new Error(`${model}: ${e.message || e}${alt ? ` | ${alt}: ${e2.message || e2}` : ` | retry: ${e2.message || e2}`}`);
+      }
+    }
+  }
   var freeCooldownUntil = 0;
   async function tryFree(settings2, messages, tools, signal, platform, onDelta) {
     if (!settings2.freeModel || Date.now() < freeCooldownUntil) return null;
     try {
       const free = { ...settings2, fallbackModel: "", reasoning: "default", maxTokens: 0 };
-      const msg = await callModel2(free, settings2.freeModel, messages, tools, signal, platform, onDelta, 1);
+      const msg = await callModel(free, settings2.freeModel, messages, tools, signal, platform, onDelta, 1);
       const text = (msg.content || "").trim();
       if (msg.tool_calls.length || !text) return null;
       if (/^(sure|ok(ay)?|alright|great)?[\s,.!]*(let me|i'?ll|i will|i'm going to|one moment)\b/i.test(text) && text.length < 400) return null;
@@ -1697,7 +1716,7 @@ ${lines.join("\n").slice(0, 6e4)}`;
       let msg = auto && step === 0 ? await tryFree(settings2, messages, tools, signal, platform, hooks.onStream) : null;
       if (!msg) {
         if (auto && step === 0 && hooks.onStreamEnd) hooks.onStreamEnd();
-        msg = await callModel2(settings2, model, messages, tools, signal, platform, hooks.onStream);
+        msg = await callModel(settings2, model, messages, tools, signal, platform, hooks.onStream);
       }
       const u = msg.usage || {};
       addCost(u.cost, msg.model || model, u);
@@ -2432,6 +2451,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       debug: ["Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.", "Debug this page"]
     }
   };
+  var netFetch = (url, opts) => (PLATFORM.http || fetch)(url, opts);
   window.KMFlush = () => {
     try {
       flushChats();

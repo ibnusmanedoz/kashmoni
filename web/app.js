@@ -1,7 +1,7 @@
 // Kash Moni AI - side panel UI: chats, settings, rendering.
 // Kash Moni AI (Android) - app UI. GENERATED from the extension's sidepanel.js by tools/make_app_js.py
 import { renderMarkdown, escapeHtml } from "./shared/markdown.js";
-import { runAgent, fixDangling } from "./shared/agent.js";
+import { runAgent, fixDangling, compactChat, callModel } from "./shared/agent.js";
 import { androidToolList, androidRunTool } from "./tools-android.js";
 import { uploadToWorkspace } from "./shared/tools.js";
 import { native } from "./native.js";
@@ -40,6 +40,8 @@ const PLATFORM = {
     debug: ["Debug the page open in the built-in browser: check the console errors and failed network requests, reload to catch load errors, and tell me what's wrong and how to fix it.", "Debug this page"],
   },
 };
+// Web requests: the phone app goes through Android (no browser CORS limits), the extension uses fetch.
+const netFetch = (url, opts) => (PLATFORM.http || fetch)(url, opts);
 // Called from Java when the app goes to the background: write a pending change right now.
 window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
 // Called from Java when the app comes back: paint what arrived while it was off screen.
