@@ -2014,22 +2014,28 @@ ${lines.join("\n").slice(0, 6e4)}`;
         return {};
       }
     },
-    saveState(obj) {
+    // With a limit: writes nothing and returns false when the text is longer, so the caller can trim.
+    saveState(obj, limit) {
       if (native.stateLoadFailed) {
         trace("save state SKIPPED, load failed");
-        return;
+        return true;
       }
       const json = JSON.stringify(obj);
-      trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
+      if (limit && json.length > limit) return false;
+      if (Date.now() - (native.tracedAt || 0) > 6e4) {
+        native.tracedAt = Date.now();
+        trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
+      }
       if (json.length > 24e6) {
         trace("save state SKIPPED, too big");
         if (!native.warnedTooBig) {
           native.warnedTooBig = true;
           native.toast("History is too big to save. New chats are not being kept.");
         }
-        return;
+        return true;
       }
       bridge().saveState(json);
+      return true;
     },
     toast(msg) {
       try {
@@ -2421,6 +2427,13 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     } catch {
     }
   };
+  window.KMResume = () => {
+    try {
+      render();
+      kickTyping();
+    } catch {
+    }
+  };
   var $ = (id) => document.getElementById(id);
   var ICON = {
     edit: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
@@ -2625,6 +2638,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     return { chats: changed ? out : obj, changed };
   }
   var SAVE_MAX = 8e6;
+  var SAVE_TRIM = 6e6;
   var cutNote = (n) => ` …[${n} more characters not kept in saved history]`;
   function cutJsonStrings(v, keep) {
     if (typeof v === "string") return v.length > keep ? v.slice(0, keep) + cutNote(v.length - keep) : v;
@@ -2742,18 +2756,19 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     clearTimeout(saveTimer);
     saveDirty = true;
     if (!saveSince) saveSince = Date.now();
-    const wait = Math.max(0, Math.min(250, 5e3 - (Date.now() - saveSince)));
+    const [quiet, most] = anyRunning() ? [2e3, 8e3] : [250, 5e3];
+    const wait = Math.max(0, Math.min(quiet, most - (Date.now() - saveSince)));
     saveTimer = setTimeout(saveNow, wait);
   }
-  function slimLiveChats() {
+  function slimLiveChats(target = SAVE_MAX) {
     let probe = 0;
     try {
       probe = JSON.stringify(chats).length;
     } catch {
       return;
     }
-    if (probe <= SAVE_MAX) return;
-    const fitted = fitChats(slimChats(chats).chats);
+    if (probe <= target) return;
+    const fitted = fitChats(slimChats(chats).chats, target);
     const stamp = (id) => {
       const c = chats[id];
       return c && (c.updated || c.created) || 0;
@@ -2777,9 +2792,11 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   function saveNow() {
     saveDirty = false;
     saveSince = 0;
-    slimLiveChats();
     if (typeof saveAll === "function") saveAll();
-    else chrome.storage.local.set({ km_chats: fitChats(slimChats(chats).chats), km_current: current });
+    else {
+      slimLiveChats();
+      chrome.storage.local.set({ km_chats: fitChats(slimChats(chats).chats), km_current: current });
+    }
   }
   function flushChats() {
     if (!saveDirty) return;
@@ -2817,7 +2834,10 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     if (document.hidden) flushChats();
   });
   function saveAll() {
-    native.saveState({ km_settings: settings, km_chats: fitChats(slimChats(chats).chats), km_current: current });
+    const pack = (saved) => ({ km_settings: settings, km_chats: saved, km_current: current });
+    if (native.saveState(pack(slimChats(chats).chats), SAVE_MAX)) return;
+    slimLiveChats(SAVE_TRIM);
+    native.saveState(pack(fitChats(slimChats(chats).chats, SAVE_TRIM)));
   }
   function chat() {
     if (!current || !chats[current]) {
@@ -2838,6 +2858,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     showStatusOfCurrent();
     $("messages").scrollTop = 1e9;
   }
+  var helperAt = 0;
   async function checkHelper() {
     const chip = $("chip-helper");
     if (!settings.helperUrl || !settings.helperToken) {
@@ -2856,9 +2877,11 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
       });
       const j = await r.json();
       helperOk = !!j.ok;
+      helperAt = helperOk ? Date.now() : 0;
       chip.title = helperOk ? `Workspace: ${j.workspace}` : j.error || "Helper error";
     } catch {
       helperOk = false;
+      helperAt = 0;
       chip.title = "Helper not reachable. Start it in Termux with: kashmoni";
     }
     chip.className = "chip ghost " + (helperOk ? "on" : "off");
@@ -3177,8 +3200,9 @@ ${String(x.args.content || "").slice(0, 3e3)}` : JSON.stringify(x.args, null, 1)
     renderQueued = true;
     setTimeout(() => {
       renderQueued = false;
+      if (PLATFORM.name === "android" && !PLATFORM.visible()) return;
       render();
-    }, 60);
+    }, 150);
   }
   var mdMemo = /* @__PURE__ */ new WeakMap();
   var lastCommit = null;
@@ -3837,7 +3861,8 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     render();
     syncSendBtn();
     if (firstRun && PLATFORM.busy) PLATFORM.busy(true);
-    await checkHelper();
+    if (helperOk && Date.now() - helperAt < 6e4) void checkHelper();
+    else await checkHelper();
     let nextWarn = Number(settings.taskWarn) || 0;
     let outcome = "done", errMsg = "";
     try {
@@ -4012,10 +4037,8 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     }
     return { today, month, todayIn, todayOut, monthIn, monthOut, monthCalls, monthCached };
   }
-  var storeTimer = null;
   function saveStoreSoon() {
-    clearTimeout(storeTimer);
-    storeTimer = setTimeout(() => saveStore(), 800);
+    saveChats();
   }
   function cmpHtml(tin, tout, paid, calls) {
     const rows = comparePrices();

@@ -120,6 +120,23 @@ public class MainActivity extends Activity {
     private static final int VOICE = 43;
     private static final int MIC_PERMISSION = 44;
     private static volatile boolean appForeground = false; // screen in front of the user (see onResume/onPause)
+    private static volatile boolean taskRunning = false;   // a chat task is working right now
+
+    /**
+     * The chat page. Android slows the timers of a page it thinks is hidden (to as little as one a
+     * minute), which stalls a running task once the app is minimised. While a task runs, the page is
+     * told its window is still visible; when the task ends it gets the real state back.
+     */
+    private static class TaskWebView extends WebView {
+        private int real = View.VISIBLE;
+        TaskWebView(android.content.Context c) { super(c); }
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            real = visibility;
+            super.onWindowVisibilityChanged(taskRunning ? View.VISIBLE : visibility);
+        }
+        void refresh() { super.onWindowVisibilityChanged(taskRunning ? View.VISIBLE : real); }
+    }
     // in-app voice typing (no Google popup)
     private SpeechRecognizer recognizer;
     private boolean voiceActive = false;
@@ -291,7 +308,7 @@ public class MainActivity extends Activity {
         // ---------------- chat app (top layer)
         boolean newChat = (chatView == null);
         if (!newChat && !detachView(chatView)) { chatView = null; newChat = true; }
-        if (newChat) chatView = new WebView(viewCtx);
+        if (newChat) chatView = new TaskWebView(viewCtx);
         chatView.setBackgroundColor(barColor);
         WebSettings cs = chatView.getSettings();
         cs.setJavaScriptEnabled(true);
@@ -605,6 +622,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         appForeground = true;
+        callJs("window.KMResume && KMResume()");
     }
 
     /** Android 13+: a "task finished" notice needs POST_NOTIFICATIONS. Ask when a task starts (twice at most). */
@@ -617,6 +635,24 @@ public class MainActivity extends Activity {
             if (n >= 2) return;
             p.edit().putInt("notifyAsked", n + 1).apply();
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, Notifier.PERMISSION_REQ);
+        } catch (Throwable ignored) { }
+    }
+
+    /** Ask once to be left running in the background (battery savers otherwise freeze or cut it off). */
+    @SuppressLint("BatteryLife")
+    private void askBatteryExemption() {
+        try {
+            if (!appForeground) return;
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+            android.content.SharedPreferences p = getSharedPreferences("kashmoni", MODE_PRIVATE);
+            if (p.getBoolean("batteryAsked", false)) return;
+            // not on top of the notification question: wait for a later task
+            if (Build.VERSION.SDK_INT >= 33 && p.getInt("notifyAsked", 0) < 2
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+            p.edit().putBoolean("batteryAsked", true).apply();
+            startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
         } catch (Throwable ignored) { }
     }
 
@@ -1234,8 +1270,9 @@ public class MainActivity extends Activity {
                     activeHttp.put(id, c);
                     if (cancelled.contains(id)) return;
                     c.setRequestMethod(method == null || method.isEmpty() ? "GET" : method);
-                    c.setConnectTimeout(20000);
-                    c.setReadTimeout(Math.max(10, timeoutSec) * 1000);
+                    int secs = Math.max(3, timeoutSec);      // a quick "are you there?" must give up quickly
+                    c.setConnectTimeout(Math.min(20, secs) * 1000);
+                    c.setReadTimeout(secs * 1000);
                     c.setInstanceFollowRedirects(true);
                     c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) KashMoniAI/1.0");
                     if (headersJson != null && !headersJson.isEmpty()) {
@@ -1298,9 +1335,11 @@ public class MainActivity extends Activity {
         /** A task started/finished: keep the app alive in the background while it runs. */
         @JavascriptInterface
         public void taskBusy(boolean busy) {
+            taskRunning = busy;
+            ui.post(() -> { if (chatView instanceof TaskWebView) ((TaskWebView) chatView).refresh(); });
             if (busy) {
                 KeepAliveService.start(MainActivity.this);
-                ui.post(() -> askNotifyPermission());
+                ui.post(() -> { askNotifyPermission(); askBatteryExemption(); });
             }
             else KeepAliveService.stop(MainActivity.this);
         }
@@ -1383,7 +1422,9 @@ public class MainActivity extends Activity {
                     if (cancelled.contains(id)) return;
                     c.setRequestMethod(method == null || method.isEmpty() ? "POST" : method);
                     c.setConnectTimeout(20000);
-                    c.setReadTimeout(300000);
+                    // OpenRouter keeps sending while the model works, so this much silence means the
+                    // connection died (network switch, phone dozing): fail, and the app retries.
+                    c.setReadTimeout(120000);
                     if (headersJson != null && !headersJson.isEmpty()) {
                         JSONObject h = new JSONObject(headersJson);
                         Iterator<String> keys = h.keys();

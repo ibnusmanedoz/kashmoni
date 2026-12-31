@@ -172,18 +172,25 @@ export const native = {
       return {};
     }
   },
-  saveState(obj) {
+  // With a limit: writes nothing and returns false when the text is longer, so the caller can trim.
+  saveState(obj, limit) {
     // After a failed read the chats in memory are not the saved ones - writing now would erase them.
-    if (native.stateLoadFailed) { trace("save state SKIPPED, load failed"); return; }
+    if (native.stateLoadFailed) { trace("save state SKIPPED, load failed"); return true; }
     const json = JSON.stringify(obj);
-    trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
+    if (limit && json.length > limit) return false;
+    // Log at most once a minute: every log line is also written to a file on the phone.
+    if (Date.now() - (native.tracedAt || 0) > 60000) {
+      native.tracedAt = Date.now();
+      trace("save state", json.length, "chars,", Object.keys(obj.km_chats || {}).length, "chats, current", String(obj.km_current || "none").slice(0, 8), chatDigest(obj.km_chats, 3));
+    }
     // A state this big can't be handed to Java without running out of memory - skip it and say so.
     if (json.length > 24000000) {
       trace("save state SKIPPED, too big");
       if (!native.warnedTooBig) { native.warnedTooBig = true; native.toast("History is too big to save. New chats are not being kept."); }
-      return;
+      return true;
     }
     bridge().saveState(json);
+    return true;
   },
   toast(msg) { try { bridge().toast(String(msg)); } catch { /* ignore */ } },
   // Native "task finished" notification (its own channel, tap = open the app). False on older app builds.

@@ -33,6 +33,8 @@ const PLATFORM = {
 };
 // Called from Java when the app goes to the background: write a pending change right now.
 window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
+// Called from Java when the app comes back: paint what arrived while it was off screen.
+window.KMResume = () => { try { render(); kickTyping(); } catch { /* ignore */ } };
 
 const $ = (id) => document.getElementById(id);
 // Line icons (inline SVG, inherit the text colour)
@@ -227,7 +229,8 @@ function slimChats(obj) {
 // arguments (file contents, command output), then the older chats keep fewer messages and shorter
 // text. The live chats in memory are never touched, so the open chat keeps everything.
 // Returns obj itself when it already fits.
-const SAVE_MAX = 8000000;   // chars of saved chats we aim for (the phone cap is 24 M)
+const SAVE_MAX = 8000000;   // chars of saved chats we allow before trimming (the phone cap is 24 M)
+const SAVE_TRIM = 6000000;  // trim down to this, so the next saves have headroom and do not trim again
 const cutNote = (n) => ` …[${n} more characters not kept in saved history]`;
 
 /** Shorten long strings inside a JSON value; stays valid JSON. */
@@ -333,18 +336,21 @@ function saveChats() {
   if (!saveSince) saveSince = Date.now();
   // 250 ms after the last change, but never more than 5 s behind: streaming tokens used to
   // reset the timer on every token, so a long reply was not saved at all until it finished.
-  const wait = Math.max(0, Math.min(250, 5000 - (Date.now() - saveSince)));
+  // While a task runs, changes arrive constantly: group them, so writing the history does not
+  // keep interrupting the work. (Leaving the app still saves straight away - flushChats.)
+  const [quiet, most] = anyRunning() ? [2000, 8000] : [250, 5000];
+  const wait = Math.max(0, Math.min(quiet, most - (Date.now() - saveSince)));
   // The saved copy is slimmed; the live chats keep their pictures.
   saveTimer = setTimeout(saveNow, wait);
 }
 // When the LIVE state is over the save target, shrink the old chats for good (never the newest
 // three and never the open one). They would only be cut on the way out anyway, and holding 37 MB
 // in memory made every save slow (12-22: 37 M chars, 2-3 s per save on the phone).
-function slimLiveChats() {
+function slimLiveChats(target = SAVE_MAX) {
   let probe = 0;
   try { probe = JSON.stringify(chats).length; } catch { return; }
-  if (probe <= SAVE_MAX) return;
-  const fitted = fitChats(slimChats(chats).chats);
+  if (probe <= target) return;
+  const fitted = fitChats(slimChats(chats).chats, target);
   const stamp = (id) => { const c = chats[id]; return (c && (c.updated || c.created)) || 0; };
   const ids = Object.keys(chats).sort((a, b) => stamp(b) - stamp(a)).slice(3);
   let n = 0;
@@ -362,9 +368,11 @@ function slimLiveChats() {
 function saveNow() {
   saveDirty = false;
   saveSince = 0;
-  slimLiveChats();
-  if (typeof saveAll === "function") saveAll();
-  else chrome.storage.local.set({ km_chats: fitChats(slimChats(chats).chats), km_current: current });
+  if (typeof saveAll === "function") saveAll();   // phone: trims only when the history is too big
+  else {
+    slimLiveChats();
+    chrome.storage.local.set({ km_chats: fitChats(slimChats(chats).chats), km_current: current });
+  }
 }
 // Save straight away when the panel/app is closed, hidden or paused, so the last change is never lost.
 function flushChats() {
@@ -395,7 +403,11 @@ if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged)
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) flushChats(); });
 function saveAll() {
-  native.saveState({ km_settings: settings, km_chats: fitChats(slimChats(chats).chats), km_current: current });
+  const pack = (saved) => ({ km_settings: settings, km_chats: saved, km_current: current });
+  // Normal case: the history is turned into text once. Only when it is too big is it trimmed.
+  if (native.saveState(pack(slimChats(chats).chats), SAVE_MAX)) return;
+  slimLiveChats(SAVE_TRIM);
+  native.saveState(pack(fitChats(slimChats(chats).chats, SAVE_TRIM)));
 }
 function chat() {
   if (!current || !chats[current]) {
@@ -414,6 +426,7 @@ function openChatById(id) {
 }
 
 // ------------------------------------------------------------------ helper status
+let helperAt = 0;   // when the helper last answered
 async function checkHelper() {
   const chip = $("chip-helper");
   if (!settings.helperUrl || !settings.helperToken) {
@@ -427,9 +440,10 @@ async function checkHelper() {
     });
     const j = await r.json();
     helperOk = !!j.ok;
+    helperAt = helperOk ? Date.now() : 0;
     chip.title = helperOk ? `Workspace: ${j.workspace}` : (j.error || "Helper error");
   } catch {
-    helperOk = false; chip.title = "Helper not reachable. Start it in Termux with: kashmoni";
+    helperOk = false; helperAt = 0; chip.title = "Helper not reachable. Start it in Termux with: kashmoni";
   }
   chip.className = "chip ghost " + (helperOk ? "on" : "off");
   chip.textContent = helperOk ? "Workspace connected" : "Workspace off";
@@ -688,7 +702,11 @@ let renderQueued = false;
 function renderSoon() {
   if (renderQueued) return;
   renderQueued = true;
-  setTimeout(() => { renderQueued = false; render(); }, 60);
+  setTimeout(() => {
+    renderQueued = false;
+    if (PLATFORM.name === "android" && !PLATFORM.visible()) return;   // repainted on return (KMResume)
+    render();
+  }, 150);
 }
 
 // Every paint used to re-render the Markdown of every message in the chat - and a task
@@ -1264,7 +1282,8 @@ async function runChat(c) {
   c.running = true; c.interrupted = false; c.stopRequested = false; saveChats(); renderHistory();
   render(); syncSendBtn();
   if (firstRun && PLATFORM.busy) PLATFORM.busy(true);
-  await checkHelper();
+  if (helperOk && Date.now() - helperAt < 60000) void checkHelper();   // answered recently: check in the background
+  else await checkHelper();
   let nextWarn = Number(settings.taskWarn) || 0;
   let outcome = "done", errMsg = "";                 // for the task-finished notification (see notifyEnded)
   try {
@@ -1395,7 +1414,7 @@ function spendTotals() {
   return { today, month, todayIn, todayOut, monthIn, monthOut, monthCalls, monthCached };
 }
 let storeTimer = null;
-function saveStoreSoon() { clearTimeout(storeTimer); storeTimer = setTimeout(() => saveStore(), 800); }
+function saveStoreSoon() { saveChats(); }
 /** Tokens used this month vs what the same tokens would cost on other vendors' list prices. */
 function cmpHtml(tin, tout, paid, calls) {
   const rows = comparePrices();
