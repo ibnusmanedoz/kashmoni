@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.MutableContextWrapper;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -121,6 +122,9 @@ public class MainActivity extends Activity {
     private static final int MIC_PERMISSION = 44;
     private static volatile boolean appForeground = false; // screen in front of the user (see onResume/onPause)
     private static volatile boolean taskRunning = false;   // a chat task is working right now
+    private static volatile MainActivity cur;              // the live screen (for WakeService)
+    private static volatile String pendingWake = null;     // wake-word request waiting for the page
+    private static volatile long pendingWakeAt = 0;
 
     /**
      * The chat page. Android slows the timers of a page it thinks is hidden (to as little as one a
@@ -233,6 +237,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        cur = this;
         installCrashHandler();
         appCtx = getApplicationContext();
         if (viewCtx == null) viewCtx = new MutableContextWrapper(appCtx);
@@ -588,12 +593,18 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode != MIC_PERMISSION) return;
-        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) startVoiceNow();
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            boolean forWake = getSharedPreferences("kmwake", MODE_PRIVATE).getBoolean("startAfterMic", false);
+            getSharedPreferences("kmwake", MODE_PRIVATE).edit().putBoolean("startAfterMic", false).apply();
+            if (forWake) { WakeService.start(MainActivity.this); return; }
+            startVoiceNow();
+        }
         else voiceEvent("error", "Microphone permission denied - allow it in Android settings > Apps > Kash Moni AI");
     }
 
     @Override
     protected void onDestroy() {
+        if (cur == this) cur = null;
         if (voiceActive) {                       // dictation was cut off by the screen going away
             voiceActive = false;
             voiceEvent("final", voiceText.toString());
@@ -622,7 +633,44 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         appForeground = true;
-        callJs("window.KMResume && KMResume()");
+        callJs("window.KMResume && KMResume()");   // KMResume also pulls a waiting wake-word request
+        pushWake(700);
+    }
+
+    // ------------------------------------------------------------------ wake word (WakeService)
+
+    /** Called by WakeService when the wake phrase and a request were heard. */
+    static void deliverWake(Context c, String cmd) {
+        pendingWake = cmd;
+        pendingWakeAt = System.currentTimeMillis();
+        try {
+            c.startActivity(new Intent(c, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+        } catch (Throwable ignored) { }
+        pushWake(500);
+        pushWake(1800);
+        pushWake(4000);
+    }
+
+    /** Tell the page to take the waiting request (it does nothing when the page is not ready yet). */
+    static void pushWake(long delayMs) {
+        if (pendingWake == null) return;
+        final MainActivity a = cur;
+        if (a == null) return;
+        a.ui.postDelayed(() -> {
+            if (pendingWake == null) return;
+            MainActivity b = cur;
+            if (b != null) b.callJs("window.KMWakeFlush && KMWakeFlush()");
+        }, Math.max(0, delayMs));
+    }
+
+    /** The request waiting for this page, or "" - taken once. */
+    static String takeWake() {
+        String c = pendingWake;
+        if (c == null) return "";
+        if (System.currentTimeMillis() - pendingWakeAt > 60000) { pendingWake = null; return ""; }
+        pendingWake = null;
+        return c;
     }
 
     /** Android 13+: a "task finished" notice needs POST_NOTIFICATIONS. Ask when a task starts (twice at most). */
@@ -1316,6 +1364,43 @@ public class MainActivity extends Activity {
         public void cancel(String id) {
             cancelled.add(id);
             disconnect(id);
+        }
+
+        /** Background wake-word listener. on=false always stops it; returns true when the service was started. */
+        @JavascriptInterface
+        public boolean wake(boolean on, String phrase) {
+            String ph = phrase == null ? "" : phrase.trim().toLowerCase();
+            if (ph.isEmpty()) ph = "kash";
+            getSharedPreferences("kmwake", MODE_PRIVATE).edit().putString("phrase", ph).apply();
+            if (!on) { WakeService.stop(MainActivity.this); return false; }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                getSharedPreferences("kmwake", MODE_PRIVATE).edit().putBoolean("startAfterMic", true).apply();
+                ui.post(() -> requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION));
+                return false;
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ui.post(() -> { try { askNotifyPermission(); } catch (Throwable ignored) { } });
+            }
+            WakeService.start(MainActivity.this);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean wakeRunning() { return WakeService.running; }
+
+        /** The wake-word request waiting for the page ("" when none) - taken once. */
+        @JavascriptInterface
+        public String takeWake() { return MainActivity.takeWake(); }
+
+        /** One-time settings migration: true the first time this key is asked for. */
+        @JavascriptInterface
+        public boolean migrate(String key) {
+            SharedPreferences p = getSharedPreferences("kmprefs", MODE_PRIVATE);
+            String k = "mig_" + key;
+            if (p.getBoolean(k, false)) return false;
+            p.edit().putBoolean(k, true).apply();
+            return true;
         }
 
         /** Stop everything that is still in flight (the Stop button, or a fresh page). */

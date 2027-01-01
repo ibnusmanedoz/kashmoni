@@ -154,6 +154,13 @@ export const native = {
   voiceStop() { try { bridge().voiceStop(); } catch { /* ignore */ } },
   speak(text) { try { bridge().speak(String(text)); } catch { /* ignore */ } },
   stopSpeaking() { try { bridge().stopSpeaking(); } catch { /* ignore */ } },
+  // Background wake word (foreground service with the microphone). Returns true when it is listening.
+  wake(on, word) { try { const b = bridge(); return b && typeof b.wake === "function" ? !!b.wake(!!on, String(word || "kash")) : false; } catch { return false; } },
+  wakeRunning() { try { const b = bridge(); return !!(b && typeof b.wakeRunning === "function" && b.wakeRunning()); } catch { return false; } },
+  // The wake-word request waiting for this page ("" when none) - taken once.
+  takeWake() { try { const b = bridge(); return b && typeof b.takeWake === "function" ? String(b.takeWake() || "") : ""; } catch { return ""; } },
+  // One-time settings migration: true only the first time this key is asked for.
+  migrate(key) { try { const b = bridge(); return !!(b && typeof b.migrate === "function" && b.migrate(String(key))); } catch { return false; } },
   stateLoadFailed: false,   // the saved history could not be read: it must not be overwritten
   loadState() {
     let raw = "";

@@ -2010,6 +2010,41 @@ ${lines.join("\n").slice(0, 6e4)}`;
       } catch {
       }
     },
+    // Background wake word (foreground service with the microphone). Returns true when it is listening.
+    wake(on, word) {
+      try {
+        const b = bridge();
+        return b && typeof b.wake === "function" ? !!b.wake(!!on, String(word || "kash")) : false;
+      } catch {
+        return false;
+      }
+    },
+    wakeRunning() {
+      try {
+        const b = bridge();
+        return !!(b && typeof b.wakeRunning === "function" && b.wakeRunning());
+      } catch {
+        return false;
+      }
+    },
+    // The wake-word request waiting for this page ("" when none) - taken once.
+    takeWake() {
+      try {
+        const b = bridge();
+        return b && typeof b.takeWake === "function" ? String(b.takeWake() || "") : "";
+      } catch {
+        return "";
+      }
+    },
+    // One-time settings migration: true only the first time this key is asked for.
+    migrate(key) {
+      try {
+        const b = bridge();
+        return !!(b && typeof b.migrate === "function" && b.migrate(String(key)));
+      } catch {
+        return false;
+      }
+    },
     stateLoadFailed: false,
     // the saved history could not be read: it must not be overwritten
     loadState() {
@@ -2430,6 +2465,11 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     voiceInput: () => native.voiceInput(),
     speak: (t) => native.speak(t),
     stopSpeaking: () => native.stopSpeaking(),
+    // background wake word (foreground service): (on, word) -> true when it is listening
+    wake: (on, word) => native.wake(on, word),
+    wakeRunning: () => native.wakeRunning(),
+    takeWake: () => native.takeWake(),
+    // the wake-word request waiting for this page, or ""
     // in-app voice typing (Android SpeechRecognizer, live words, no Google popup)
     voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
     screenshot: async () => {
@@ -2458,10 +2498,19 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     } catch {
     }
   };
+  window.KMWakeFlush = () => {
+    try {
+      if (!window.KMApp || !KMApp.onWake) return;
+      const w = PLATFORM.takeWake();
+      if (w) KMApp.onWake(w);
+    } catch {
+    }
+  };
   window.KMResume = () => {
     try {
       render();
       kickTyping();
+      KMWakeFlush();
     } catch {
     }
   };
@@ -2536,6 +2585,10 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     searchProvider: "duckduckgo",
     searchKey: "",
     speakReplies: false,
+    wakeOn: false,
+    // phone: listen for the wake word in the background (foreground service)
+    wakeWord: "kash",
+    // phone: what to say first ("kash" or "hey kash")
     readerVoice: "en-US-AvaMultilingualNeural",
     updateRepo: "ibnusmanedoz/kashmoni",
     theme: "auto",
@@ -3955,11 +4008,13 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
       }, PLATFORM);
       const lastAi = [...c.messages].reverse().find((m) => m.role === "assistant");
       setStatus(model === "auto" && lastAi && lastAi.model && /:free$|^openrouter\/free/.test(lastAi.model) ? "Done · answered free ($0)" : "Done", c.id);
-      if (settings.speakReplies && current === c.id) {
+      if ((settings.speakReplies || voiceTurn) && current === c.id) {
+        voiceTurn = false;
         const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
         if (last) speak(last.content);
       }
     } catch (e) {
+      voiceTurn = false;
       if (e.name === "AbortError") {
         outcome = "stopped";
         c.messages.push({ role: "error", content: "Stopped." });
@@ -4148,6 +4203,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
   }
   var recog = null;
   var voiceOn = false;
+  var voiceTurn = false;
   async function startVoice() {
     const btn = $("btn-mic");
     if (PLATFORM.voiceLive) {
@@ -5373,7 +5429,7 @@ ${text}
     setTimeout(taskTick, 5e3);
   }
   var NUM_FIELDS = ["compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate"];
-  var FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels", "providerSort", "providerOrder"];
+  var FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "wakeWord", "whisperModel", "imageModel", "fallbackModel", "compactAt", "dailyBudget", "monthlyBudget", "taskWarn", "ngnRate", "searchProvider", "searchKey", "readerVoice", "updateRepo", "apiKey", "model", "strongModel", "reasoning", "helperUrl", "helperToken", "confirmMode", "maxSteps", "customInstructions", "freeModel", "quickModels", "providerSort", "providerOrder"];
   function openSettings() {
     FIELDS.forEach((f) => {
       $("s-" + f).value = settings[f] ?? "";
@@ -5387,6 +5443,10 @@ ${text}
     renderTasks();
     $("pj-form").classList.add("hidden");
     $("s-memoryOn").value = settings.memoryOn === false ? "off" : "on";
+    if ($("s-wakeOn")) {
+      $("s-wakeOn").value = settings.wakeOn ? "on" : "off";
+      renderWakeState();
+    }
     $("conn-form").classList.add("hidden");
     $("view-settings").classList.remove("hidden");
   }
@@ -5400,6 +5460,7 @@ ${text}
     settings.maxSteps = Math.max(5, Math.min(200, parseInt(settings.maxSteps, 10) || 40));
     if (!settings.model) settings.model = DEFAULTS.model;
     settings.memoryOn = $("s-memoryOn").value !== "off";
+    if ($("s-wakeOn")) settings.wakeOn = $("s-wakeOn").value === "on";
     applyTheme();
     for (const f of NUM_FIELDS) settings[f] = Math.max(0, Number(String(settings[f]).replace(/[^0-9.]/g, "")) || 0);
     if (!settings.compactAt) settings.compactAt = 3e4;
@@ -5413,6 +5474,7 @@ ${text}
     }
     await saveStore();
     await checkHelper();
+    applyWake();
     updateChips();
   }
   async function loadModels() {
@@ -5995,6 +6057,28 @@ Fix the code and call create_3d_model again.`;
     }
     throw new Error("unknown memory tool");
   }
+  function wakeWordNow() {
+    return String(settings.wakeWord || "kash").trim().toLowerCase().replace(/\s+/g, " ") || "kash";
+  }
+  function renderWakeState() {
+    const el = $("s-wake-state");
+    if (!el || !PLATFORM.wake) return;
+    if (!settings.wakeOn) {
+      el.textContent = "Off.";
+      return;
+    }
+    const w = wakeWordNow();
+    el.textContent = PLATFORM.wakeRunning() ? `Listening in the background for "${w}". Say "${w}, what's the weather?" - the reply is read aloud.` : "Not listening yet: allow the microphone when Android asks (then save again if it still says this).";
+  }
+  function applyWake() {
+    if (!PLATFORM.wake) return;
+    try {
+      PLATFORM.wake(!!settings.wakeOn, wakeWordNow());
+    } catch {
+    }
+    renderWakeState();
+    setTimeout(renderWakeState, 1500);
+  }
   function updateSpeakChip() {
     const chip = $("chip-speak");
     chip.classList.toggle("on", !!settings.speakReplies);
@@ -6293,6 +6377,15 @@ Fix the code and call create_3d_model again.`;
 `;
       autosize();
       $("input").focus();
+    },
+    // The background wake-word service heard "Kash, ..." and handed us the request.
+    onWake(text) {
+      const t = String(text || "").trim();
+      if (!t) return;
+      native.showChat();
+      stopSpeaking();
+      voiceTurn = true;
+      send(t);
     }
   };
   function wire() {
@@ -6710,6 +6803,7 @@ Fix the code and call create_3d_model again.`;
     });
     if (settings.homeUrl) native.browser("open", { url: settings.homeUrl }).catch(() => {
     });
+    applyWake();
     setInterval(() => {
       if (!anyRunning()) checkHelper();
     }, 2e4);

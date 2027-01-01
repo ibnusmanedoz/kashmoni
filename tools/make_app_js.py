@@ -35,6 +35,10 @@ const PLATFORM = {
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
   stopSpeaking: () => native.stopSpeaking(),
+  // background wake word (foreground service): (on, word) -> true when it is listening
+  wake: (on, word) => native.wake(on, word),
+  wakeRunning: () => native.wakeRunning(),
+  takeWake: () => native.takeWake(), // the wake-word request waiting for this page, or ""
   // in-app voice typing (Android SpeechRecognizer, live words, no Google popup)
   voiceLive: { start: (onEvent) => native.voiceStart(onEvent), stop: () => native.voiceStop() },
   screenshot: async () => { const r = await native.browser("screenshot"); if (r.error) throw new Error(r.error); return r.dataUrl; },
@@ -55,7 +59,15 @@ const netFetch = (url, opts) => (PLATFORM.http || fetch)(url, opts);
 // Called from Java when the app goes to the background: write a pending change right now.
 window.KMFlush = () => { try { flushChats(); } catch { /* ignore */ } };
 // Called from Java when the app comes back: paint what arrived while it was off screen.
-window.KMResume = () => { try { render(); kickTyping(); } catch { /* ignore */ } };
+// A wake-word request ("Kash, what's the weather?") picked up from the background service.
+window.KMWakeFlush = () => {
+  try {
+    if (!window.KMApp || !KMApp.onWake) return;
+    const w = PLATFORM.takeWake();
+    if (w) KMApp.onWake(w);
+  } catch { /* ignore */ }
+};
+window.KMResume = () => { try { render(); kickTyping(); KMWakeFlush(); } catch { /* ignore */ } };
 
 ''' + s[end:]
 
@@ -89,7 +101,7 @@ rep('''  customInstructions: "",
   connections: [],''', '''  customInstructions: "",
   connections: [],
   homeUrl: "https://www.google.com",''')
-rep('''const FIELDS = ["comparePrices", "notify", "theme", "whisperModel",''', '''const FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "whisperModel",''')
+rep('''const FIELDS = ["comparePrices", "notify", "theme", "whisperModel",''', '''const FIELDS = ["comparePrices", "notify", "theme", "homeUrl", "wakeWord", "whisperModel",''')
 rep('''function wire() {''', '''function copyText(t) {
   const ta = document.createElement("textarea");
   ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";
@@ -111,6 +123,15 @@ window.KMApp = {
     $("input").value = `Look at this page I shared (it's open in the browser): ${text}\\n`;
     autosize(); $("input").focus();
   },
+  // The background wake-word service heard "Kash, ..." and handed us the request.
+  onWake(text) {
+    const t = String(text || "").trim();
+    if (!t) return;
+    native.showChat();
+    stopSpeaking();
+    voiceTurn = true;
+    send(t);
+  },
 };
 
 function wire() {
@@ -118,6 +139,7 @@ function wire() {
 rep('''  checkHelper().then(() => checkUpdates(false)).catch(() => {});
   setInterval(''', '''  checkHelper().then(() => checkUpdates(false)).catch(() => {});
   if (settings.homeUrl) native.browser("open", { url: settings.homeUrl }).catch(() => {});
+  applyWake();
   setInterval(''')
 rep('''  $("input").focus();
 })();''', '''})();''')

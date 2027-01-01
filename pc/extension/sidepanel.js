@@ -99,6 +99,8 @@ const DEFAULTS = {
   searchProvider: "duckduckgo",
   searchKey: "",
   speakReplies: false,
+  wakeOn: false,               // phone: listen for the wake word in the background (foreground service)
+  wakeWord: "kash",            // phone: what to say first ("kash" or "hey kash")
   readerVoice: "en-US-AvaMultilingualNeural",
   updateRepo: "ibnusmanedoz/kashmoni",
   theme: "auto",
@@ -1315,11 +1317,13 @@ async function runChat(c) {
     }, PLATFORM);
     const lastAi = [...c.messages].reverse().find((m) => m.role === "assistant");
     setStatus(model === "auto" && lastAi && lastAi.model && /:free$|^openrouter\/free/.test(lastAi.model) ? "Done · answered free ($0)" : "Done", c.id);
-    if (settings.speakReplies && current === c.id) {
+    if ((settings.speakReplies || voiceTurn) && current === c.id) {
+      voiceTurn = false;
       const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
       if (last) speak(last.content);
     }
   } catch (e) {
+    voiceTurn = false;
     if (e.name === "AbortError") { outcome = "stopped"; c.messages.push({ role: "error", content: "Stopped." }); setStatus("Stopped", c.id); }
     else { outcome = "error"; errMsg = e.message || String(e); c.messages.push({ role: "error", content: errMsg }); setStatus("Error", c.id); }
   } finally {
@@ -1481,6 +1485,7 @@ function startCreditWatch() {
 // ------------------------------------------------------------------ voice
 let recog = null;
 let voiceOn = false;
+let voiceTurn = false;   // this turn came from the wake word: always read the reply aloud
 async function startVoice() {
   const btn = $("btn-mic");
   // Phone: Android's own speech recognition, inside the app (words appear live, no popup)
@@ -2441,6 +2446,7 @@ function openSettings() {
   wireTasks(); renderTasks();
   $("pj-form").classList.add("hidden");
   $("s-memoryOn").value = settings.memoryOn === false ? "off" : "on";
+  if ($("s-wakeOn")) { $("s-wakeOn").value = settings.wakeOn ? "on" : "off"; renderWakeState(); }
   $("conn-form").classList.add("hidden");
   $("view-settings").classList.remove("hidden");
 }
@@ -2450,6 +2456,7 @@ async function saveSettings() {
   settings.maxSteps = Math.max(5, Math.min(200, parseInt(settings.maxSteps, 10) || 40));
   if (!settings.model) settings.model = DEFAULTS.model;
   settings.memoryOn = $("s-memoryOn").value !== "off";
+  if ($("s-wakeOn")) settings.wakeOn = $("s-wakeOn").value === "on";
   applyTheme();
   for (const f of NUM_FIELDS) settings[f] = Math.max(0, Number(String(settings[f]).replace(/[^0-9.]/g, "")) || 0);
   if (!settings.compactAt) settings.compactAt = 30000;
@@ -2458,6 +2465,7 @@ async function saveSettings() {
   if (!settings.provSortV2) { if (settings.providerSort === "price") settings.providerSort = "default"; settings.provSortV2 = 1; }
   await saveStore();
   await checkHelper();
+  applyWake();
   updateChips();
 }
 async function loadModels() {
@@ -2911,6 +2919,25 @@ async function localTool(name, args) {
     return (hits.length ? "" : `No memory matched "${q}", so here are the newest ones.\n`) + list;
   }
   throw new Error("unknown memory tool");
+}
+// Phone only: start/stop the background wake-word listener (Android foreground service).
+function wakeWordNow() {
+  return String(settings.wakeWord || "kash").trim().toLowerCase().replace(/\s+/g, " ") || "kash";
+}
+function renderWakeState() {
+  const el = $("s-wake-state");
+  if (!el || !PLATFORM.wake) return;
+  if (!settings.wakeOn) { el.textContent = "Off."; return; }
+  const w = wakeWordNow();
+  el.textContent = PLATFORM.wakeRunning()
+    ? `Listening in the background for "${w}". Say "${w}, what's the weather?" - the reply is read aloud.`
+    : "Not listening yet: allow the microphone when Android asks (then save again if it still says this).";
+}
+function applyWake() {
+  if (!PLATFORM.wake) return;
+  try { PLATFORM.wake(!!settings.wakeOn, wakeWordNow()); } catch { /* ignore */ }
+  renderWakeState();
+  setTimeout(renderWakeState, 1500);
 }
 function updateSpeakChip() {
   const chip = $("chip-speak");
