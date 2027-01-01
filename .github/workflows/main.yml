@@ -40,6 +40,14 @@ jobs:
           npm install --no-save --no-package-lock jsdom@24.1.3 esbuild@0.24.2
           node tests/smoke.js
 
+      - name: Download offline wake-word model
+        run: |
+          curl -fsSL --retry 3 -o m.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q m.zip
+          mkdir -p app/src/main/assets
+          mv vosk-model-small-en-us-0.15 app/src/main/assets/model-en-us
+          echo km1 > app/src/main/assets/model-en-us/uuid
+
       - name: Download Gradle 8.9
         run: |
           wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip

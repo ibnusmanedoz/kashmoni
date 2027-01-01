@@ -19,7 +19,7 @@ import { native } from "./native.js";
 const PLATFORM = {
   name: "android",
   intro: "You run as the Kash Moni Android app on the user's phone. The app has a built-in browser you control; the user switches between chat and browser with the 🌐 / 💬 buttons.",
-  browserWhat: "the app's built-in browser (one page at a time; you cannot see other apps or the phone's Chrome)",
+  browserWhat: "the app's built-in browser (one page at a time; use the phone tool for other apps)",
   workspaceWhere: "served by kashmoni_helper.py running in Termux on this phone, or on the user's PC over the hotspot",
   toolList: androidToolList,
   runTool: androidRunTool,
@@ -34,6 +34,8 @@ const PLATFORM = {
   openPreview: (url, title) => native.openPreview(url, title), // full-screen document viewer
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
+  say: (t) => native.say(t),
+  sayDone: () => native.sayDone(),
   stopSpeaking: () => native.stopSpeaking(),
   // background wake word (foreground service): (on, word) -> true when it is listening
   wake: (on, word) => native.wake(on, word),

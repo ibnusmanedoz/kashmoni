@@ -643,7 +643,7 @@ public class MainActivity extends Activity {
     static void deliverWake(Context c, String cmd) {
         pendingWake = cmd;
         pendingWakeAt = System.currentTimeMillis();
-        try {
+        if (cur == null) try {   // stay behind whatever the user is doing
             c.startActivity(new Intent(c, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         } catch (Throwable ignored) { }
@@ -1490,6 +1490,13 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void say(String s) { WakeService.say(s); }
+        @JavascriptInterface
+        public void sayDone() { WakeService.say(null); }
+        @JavascriptInterface
+        public String phone(String json) { return KMAccess.run(getApplicationContext(), json); }
 
         @JavascriptInterface
         public void stopSpeaking() {

@@ -1274,6 +1274,20 @@ function stopRun(chatId) {
 
 // One chat's task. Several can run at once: each has its own AbortController, its own
 // streamed draft and its own typing bubble (RUNS). Only the chat on screen is painted.
+let spokenAt = 0, spokenLen = 0;
+// hands-free: speak each finished sentence while the reply is still streaming
+function sayMore(text, end) {
+  const t = String(text || "");
+  if (t.length < spokenLen) spokenAt = 0;
+  spokenLen = t.length;
+  const rest = t.slice(spokenAt);
+  const cut = end ? rest.length : Math.max(0, ...[...rest.matchAll(/[.!?\n](?=\s)/g)].map((m) => m.index + 1));
+  const part = plainForSpeech(rest.slice(0, cut));
+  if (part) PLATFORM.say(part);
+  spokenAt += cut;
+  if (end) spokenAt = spokenLen = 0;
+}
+
 async function runChat(c) {
   stopSpeaking();
   if (isRunning(c.id)) return;                      // already working here
@@ -1294,7 +1308,7 @@ async function runChat(c) {
       onUpdate: () => { c.updated = Date.now(); run.at = Date.now(); if (current === c.id) render(); saveChats(); },
       onStatus: (t) => { run.status = t; setStatus(t, c.id); },
       confirm: (text) => confirmAction(text, c.id),
-      onStream: (acc) => { if (acc !== run.draft) run.typer.shown = 0; run.draft = acc; if (acc.content) { run.at = Date.now(); setStatus("Writing…", c.id); } if (current === c.id) renderSoon(); },
+      onStream: (acc) => { if (acc !== run.draft) run.typer.shown = 0; run.draft = acc; if (voiceTurn && PLATFORM.say && acc.content) sayMore(acc.content); if (acc.content) { run.at = Date.now(); setStatus("Writing…", c.id); } if (current === c.id) renderSoon(); },
       onStreamEnd: () => {
         // keep typing out the finished answer smoothly instead of dumping the rest at once
         const last = c.messages[c.messages.length - 1];
@@ -1317,7 +1331,12 @@ async function runChat(c) {
     }, PLATFORM);
     const lastAi = [...c.messages].reverse().find((m) => m.role === "assistant");
     setStatus(model === "auto" && lastAi && lastAi.model && /:free$|^openrouter\/free/.test(lastAi.model) ? "Done · answered free ($0)" : "Done", c.id);
-    if ((settings.speakReplies || voiceTurn) && current === c.id) {
+    if (voiceTurn && PLATFORM.say) {
+      voiceTurn = false;
+      const m = c.messages[c.messages.length - 1];
+      sayMore(m && m.role === "assistant" ? m.content : "", true);
+      PLATFORM.sayDone();
+    } else if ((settings.speakReplies || voiceTurn) && current === c.id) {
       voiceTurn = false;
       const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
       if (last) speak(last.content);

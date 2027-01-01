@@ -9,9 +9,24 @@ Check: `node --check` on changed .js, `python3 -m py_compile` for the helper, th
 Ship: commit + push → GitHub Actions builds the APK (~8 min). `VERSION`/versionCode come from the build number.
 
 Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI builds from main.
-Last shipped: build-94 (2027-01-01, wake diagnostics); build-95 in CI (mic handed back while sound plays / app open / on a call). build-92 (2027-01-01, sound-alike matcher); build-93 (wake diagnostics in the notification + PC Hands-free block). Earlier: build-91 - background wake word (WakeService). Earlier: build-90 video attachments (ext 1.5.11), build-87 Android helper Test fix, build-77 rollback of the 2026-12-29 agent features. Helper python 1.8.0.
+Last shipped: build-94 (2027-01-01, wake diagnostics); build-95 (mic handed back while sound plays / app open / on a call); build-96 in CI (Claude's hands-free v2 patch: silent Vosk wake word, spoken replies, phone control + notifications - see below). build-92 (2027-01-01, sound-alike matcher); build-93 (wake diagnostics in the notification + PC Hands-free block). Earlier: build-91 - background wake word (WakeService). Earlier: build-90 video attachments (ext 1.5.11), build-87 Android helper Test fix, build-77 rollback of the 2026-12-29 agent features. Helper python 1.8.0.
 
 Recent changes (newest first)
+- **2027-01-01 (5): hands-free v2 - Claude's patch applied (build-96).** User attached
+  `kashmoni-handsfree.patch` (from Claude) and asked to apply it verbatim: `git apply --3way`
+  on a clean main (all preimage blobs matched cd5ddc6). WakeService replaced by a Vosk
+  offline loop (model-unpacked-from-assets `model-en-us`, grammar `hey cash`) so the wake
+  word is silent and the mic is only opened when nobody else is using it; conversation mode:
+  one-shot SpeechRecognizer -> deliverWake -> streamed reply spoken sentence by sentence via
+  `Bridge.say/sayDone` -> re-listen, "stop" ends it. New: `KMAccess.java` (accessibility:
+  open/read/tap/type/back/home, Allow dialog for risky taps & banking/Settings apps),
+  `KMNotes.java` (notification titles, optional spoken announcements), PHONE tool in
+  `web/tools-android.js`, manifest services + LAUNCHER `<queries>`, CI downloads the Vosk
+  model, `app/build.gradle` adds vosk-android 0.3.47 + jna 5.13.0. Regenerated web/app.js +
+  bundle via make_app_js.py/build-web.sh (byte-identical to the patch's hand edits).
+  Untested on device: CI must build with the new deps first. User side: install, turn
+  Hands-free on, then "read my screen" / "check my notifications" open the Android settings
+  to enable (App info > ⋮ > Allow restricted settings if greyed out).
 - **2027-01-01 (4): the wake listener gives the microphone back (ext 1.5.13, build-95).** User:
   the always-on mic "is disturbing me, I can't even watch videos" - the recogniser held the mic
   permanently whether or not he spoke. `WakeService` now has a `pauseReason()` check in a

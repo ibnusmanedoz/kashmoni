@@ -152,6 +152,9 @@ export const native = {
   },
   voiceStart(onEvent) { voiceHandler = onEvent; try { bridge().voiceStart(); } catch (e) { onEvent({ type: "error", text: "unavailable" }); } },
   voiceStop() { try { bridge().voiceStop(); } catch { /* ignore */ } },
+  say(t) { bridge().say(String(t)); },
+  sayDone() { bridge().sayDone(); },
+  phone(args) { return String(bridge().phone(JSON.stringify(args))); },
   speak(text) { try { bridge().speak(String(text)); } catch { /* ignore */ } },
   stopSpeaking() { try { bridge().stopSpeaking(); } catch { /* ignore */ } },
   // Background wake word (foreground service with the microphone). Returns true when it is listening.
