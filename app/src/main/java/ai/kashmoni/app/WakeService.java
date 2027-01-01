@@ -18,6 +18,7 @@ import android.os.PowerManager;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.Locale;
@@ -50,6 +51,7 @@ public class WakeService extends Service implements RecognitionListener {
     private long lastAt = 0;               // last sign of life from the recogniser
     private String curPhrase = "";
     private int errors = 0;
+    private boolean offlinePref = true;   // set false if the offline engine is not installed
 
     public static void start(Context c) {
         try { c.startForegroundService(new Intent(c, WakeService.class)); } catch (Exception ignored) { }
@@ -159,8 +161,8 @@ public class WakeService extends Service implements RecognitionListener {
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
             i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            if (offlinePref) i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
             i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L);
             i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
             i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L);
@@ -207,6 +209,7 @@ public class WakeService extends Service implements RecognitionListener {
     @Override
     public void onError(int error) {
         lastAt = System.currentTimeMillis();
+        Log.i("KMWake", "error " + error + " offline=" + offlinePref);
         if (!want) return;
         long wait;
         if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) { wait = 1200; }
@@ -215,6 +218,10 @@ public class WakeService extends Service implements RecognitionListener {
         else {
             errors++;
             wait = Math.min(10000, 800L * errors);
+            if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+                offlinePref = false;      // no offline pack: use the normal (online) recogniser
+                wait = 800;
+            }
             if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER) resetRecognizer();
         }
         if (rec == null) resetRecognizer();
@@ -226,11 +233,12 @@ public class WakeService extends Service implements RecognitionListener {
     private void handle(Bundle b, boolean isFinal) {
         lastAt = System.currentTimeMillis();
         ArrayList<String> r = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        String text = "";
-        if (r != null && r.size() > 0 && r.get(0) != null) text = r.get(0);
-        String norm = norm(text);
-        if (norm.isEmpty()) { if (isFinal) listen(120); return; }
-        if (tryDetect(norm, isFinal)) return;
+        if (r == null || r.size() == 0) { if (isFinal) listen(120); return; }
+        for (String t : r) {
+            if (t == null) continue;
+            Log.i("KMWake", (isFinal ? "heard: " : "part: ") + t);
+            if (tryDetect(norm(t), isFinal)) return;
+        }
         if (isFinal) listen(120);
     }
 
@@ -239,9 +247,9 @@ public class WakeService extends Service implements RecognitionListener {
         String ph = curPhrase.isEmpty() ? phrase(this) : curPhrase;
         if (ph.isEmpty()) ph = "kash";
         if (!inCommand) {
-            int at = findWake(norm, ph, true);
-            if (at < 0) return false;
-            String rest = norm.substring(at + ph.length()).trim();
+            int end = wakeEnd(norm, ph, true);
+            if (end < 0) return false;
+            String rest = norm.substring(end).trim();
             if (rest.startsWith("moni")) rest = rest.substring(4).trim();     // "kash moni ..." works too
             if (rest.length() >= 2) {
                 if (isFinal) { deliver(rest); return true; }
@@ -255,9 +263,9 @@ public class WakeService extends Service implements RecognitionListener {
         }
         // waiting for the request: this whole utterance is it
         String cmd = norm;
-        int at = findWake(norm, ph, false);
-        if (at == 0) {
-            cmd = norm.substring(ph.length()).trim();
+        int end = wakeEnd(norm, ph, false);
+        if (end > 0) {
+            cmd = norm.substring(end).trim();
             if (cmd.startsWith("moni")) cmd = cmd.substring(4).trim();
         }
         if (cmd.length() >= 2) {
@@ -269,35 +277,76 @@ public class WakeService extends Service implements RecognitionListener {
     }
 
     /**
-     * Position of the wake phrase in a normalised sentence ("" or "a b c"), or -1.
-     * When allowFiller is true one leading "hey / ok / okay / hi" is also accepted before
-     * a one-word phrase, and the phrase only counts near the start of the sentence
-     * (keeps random talk from waking the app).
+     * Index just after the wake phrase in a normalised sentence, or -1.
+     * Words are compared sound-alike (so "kasha", "cash", "cache" count for "kash"),
+     * and when allowFiller is true one leading "hey / ok / okay / hi / yo" is skipped.
      */
-    private static int findWake(String norm, String ph, boolean allowFiller) {
-        if (ph.isEmpty()) return -1;
-        int pw = ph.split(" ").length;
-        if (pw > 1) {
-            if (norm.equals(ph)) return 0;
-            if (norm.startsWith(ph + " ")) return 0;
-            if (allowFiller) {
-                for (String f : new String[]{"hey", "ok", "okay", "hi"}) {
-                    if (norm.startsWith(f + " ") && (norm.substring(f.length() + 1).equals(ph) || norm.startsWith(f + " " + ph + " "))) return f.length() + 1;
-                }
-            }
-            return -1;
-        }
-        if (norm.equals(ph)) return 0;
-        if (norm.startsWith(ph + " ")) return 0;
+    private static int wakeEnd(String norm, String ph, boolean allowFiller) {
+        if (ph.isEmpty() || norm.isEmpty()) return -1;
+        int e = wakeAt(norm, 0, ph);
+        if (e > 0) return e;
         if (allowFiller) {
-            for (String f : new String[]{"hey", "ok", "okay", "hi"}) {
+            for (String f : new String[]{"hey", "ok", "okay", "hi", "yo"}) {
                 if (norm.startsWith(f + " ")) {
-                    String rest = norm.substring(f.length() + 1);
-                    if (rest.equals(ph) || rest.startsWith(ph + " ")) return f.length() + 1;
+                    e = wakeAt(norm, f.length() + 1, ph);
+                    if (e > 0) return e;
                 }
             }
         }
         return -1;
+    }
+
+    /** Match the phrase's words one by one from index s. Returns the index after the last one, or -1. */
+    private static int wakeAt(String norm, int s, String ph) {
+        String[] need = ph.split(" ");
+        int p = s, end = -1;
+        for (String w : need) {
+            if (p >= norm.length()) return -1;
+            int sp = norm.indexOf(' ', p);
+            if (sp < 0) sp = norm.length();
+            if (!sound(w, norm.substring(p, sp))) return -1;
+            end = sp;
+            p = sp;
+            while (p < norm.length() && norm.charAt(p) == ' ') p++;
+        }
+        return end;
+    }
+
+    /** Do two words sound the same? Same key, or a near miss on the last letter / one extra letter. */
+    private static boolean sound(String need, String got) {
+        if (need.equals(got)) return true;
+        String a = key(need), b = key(got);
+        if (a.equals(b)) return true;
+        if (a.length() < 3 || b.length() < 3) return false;
+        if (!a.substring(0, 2).equals(b.substring(0, 2))) return false;
+        if (Math.abs(a.length() - b.length()) == 1) {                 // "kas" / "kasp"
+            String lo = a.length() < b.length() ? a : b, hi = a.length() < b.length() ? b : a;
+            return hi.startsWith(lo);
+        }
+        if (a.length() == b.length() && a.length() >= 4) {            // "kas" / "kak" too short to be sure
+            int diff = 0, at = -1;
+            for (int i = 0; i < a.length(); i++) if (a.charAt(i) != b.charAt(i)) { diff++; at = i; }
+            return diff == 1 && at == a.length() - 1;
+        }
+        return false;
+    }
+
+    private static String key(String w) {
+        StringBuilder b = new StringBuilder(w.length());
+        for (int i = 0; i < w.length(); i++) {
+            char c = w.charAt(i);
+            if (c == 'c') c = 'k';
+            else if (c == 'z') c = 's';
+            else if (c == 'q') c = 'k';
+            if (b.length() > 0 && b.charAt(b.length() - 1) == c) continue;   // "kassh" -> "kash"
+            b.append(c);
+        }
+        while (b.length() > 2) {
+            char l = b.charAt(b.length() - 1);
+            if (l == 'a' || l == 'e' || l == 'i' || l == 'o' || l == 'u' || l == 'h') b.setLength(b.length() - 1);
+            else break;
+        }
+        return b.toString();
     }
 
     private void deliver(String cmd) {
