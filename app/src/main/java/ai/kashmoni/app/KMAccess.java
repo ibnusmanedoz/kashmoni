@@ -50,7 +50,9 @@ public class KMAccess extends AccessibilityService {
     private static final Pattern PAY = Pattern.compile("(?i)\\b(pay|pay now|buy|purchase|checkout|check out|place order|order now|transfer|withdraw|send money|subscribe|donate|top ?up|recharge|airtime|book and pay)\\b");
     private static final Pattern NEXT = Pattern.compile("(?i)\\b(confirm|continue|submit|proceed|ok|done)\\b");
     private static final Pattern CHECKOUT = Pattern.compile("(?i)card number|cvv|checkout|payment|order total|transaction pin");
-    private static final Pattern MONEY_APP = Pattern.compile("(?i)bank|pay|wallet|opay|kuda|money|crypto|binance|vending");
+    private static final Pattern MONEY_APP = Pattern.compile("(?i)bank|pay|wallet|opay|kuda|money|crypto|binance");
+    // Play Store: free installs are fine; prices, trials and plans are not
+    private static final Pattern PRICE = Pattern.compile("(?i)[$\u20a6\u20ac\u00a3]\\s?\\d|\\b(NGN|USD)\\s?\\d|free trial|1-tap|upgrade|redeem");
     private static final String NO = "Blocked: Kash Moni cannot make payments. The user must do this part.";
     @Override protected void onServiceConnected() { me = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
@@ -122,7 +124,7 @@ public class KMAccess extends AccessibilityService {
             return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, v) ? "typed" : "could not type there";
         }
         String label = label(n, 0).trim();
-        if (PAY.matcher(label).find() || (NEXT.matcher(label).find() && CHECKOUT.matcher(label(root, 0)).find())) return NO;
+        if ((pkg.equals("com.android.vending") && PRICE.matcher(label).find()) || PAY.matcher(label).find() || (NEXT.matcher(label).find() && CHECKOUT.matcher(label(root, 0)).find())) return NO;
         if (!n.refresh()) return "Screen changed. Read it again.";
         while (n != null && !n.isClickable()) n = n.getParent();
         return n != null && n.performAction(AccessibilityNodeInfo.ACTION_CLICK) ? "tapped" : "could not tap";
