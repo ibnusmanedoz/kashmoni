@@ -41,6 +41,11 @@ public class WakeService extends Service {
             .addAction(new Notification.Action.Builder(null, "Talk / interrupt", act("TALK", 1)).build())
             .addAction(new Notification.Action.Builder(null, "Stop listening", act("STOP", 2)).build()).build();
         nm.notify(9, n);
+        h.post(() -> {
+            if (text.startsWith("Listening")) KMAccess.orb("Listening", "");
+            else if (text.startsWith("Thinking: ")) KMAccess.orb("Thinking", text.substring(10));
+            else KMAccess.orb(null, null);
+        });
         return n;
     }
     private PendingIntent act(String a, int id) {
@@ -129,15 +134,31 @@ public class WakeService extends Service {
                 public void onError(int e) { listening = false; note("Waiting for wake word"); }
                 public void onReadyForSpeech(Bundle b) { note("Listening..."); }
                 public void onBeginningOfSpeech() { }
-                public void onRmsChanged(float v) { }
+                public void onRmsChanged(float v) { KMAccess.level(v); }
                 public void onBufferReceived(byte[] b) { }
                 public void onEndOfSpeech() { }
-                public void onPartialResults(Bundle b) { }
+                public void onPartialResults(Bundle b) {
+                    ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (l != null && !l.isEmpty()) KMAccess.orb("Listening", l.get(0));
+                }
                 public void onEvent(int t, Bundle b) { }
             });
             rec.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM));
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
         }, 350);
+    }
+
+    static void talk() { WakeService w = me; if (w != null) w.interrupt(); }
+    static void dismiss() {
+        WakeService w = me;
+        if (w != null) {
+            w.muted = true; w.queued = 0; w.listening = false;
+            w.h.removeCallbacksAndMessages(null);
+            if (w.rec != null) { w.rec.destroy(); w.rec = null; }
+            if (w.tts != null) w.tts.stop();
+            w.note("Waiting for wake word");
+        } else KMAccess.orb(null, null);
     }
 
     /** One sentence of the reply; null = the reply is finished. */
@@ -148,6 +169,7 @@ public class WakeService extends Service {
             if (w.muted || w.tts == null) return;
             if (s == null) { w.replyDone = true; w.followUp(); return; }
             w.queued++;
+            KMAccess.orb("Speaking", s);
             w.tts.speak(s, TextToSpeech.QUEUE_ADD, null, "km" + System.nanoTime());
         });
     }
@@ -163,6 +185,7 @@ public class WakeService extends Service {
         alive = running = false;
         me = null;
         h.removeCallbacksAndMessages(null);
+        KMAccess.orb(null, null);
         if (rec != null) rec.destroy();
         if (tts != null) tts.shutdown();
         super.onDestroy();

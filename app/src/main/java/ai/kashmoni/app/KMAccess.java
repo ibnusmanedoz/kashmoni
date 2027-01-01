@@ -15,6 +15,34 @@ import org.json.JSONObject;
 /** Reads and operates other apps. Risky taps need the user's Allow, enforced here rather than by the model. */
 public class KMAccess extends AccessibilityService {
     private static volatile KMAccess me;
+    private static KMOrb orb;
+
+    /** Show the panel in a state, or hide it with null. Call on the main thread. */
+    static void orb(String state, String words) {
+        KMAccess s = me;
+        if (s == null) { orb = null; return; }
+        WindowManager wm = s.getSystemService(WindowManager.class);
+        if (state == null) {
+            // the system may already have removed the overlay (service rebound, screen off)
+            try { if (orb != null) wm.removeView(orb); } catch (Throwable ignored) { }
+            orb = null;
+            return;
+        }
+        if (orb == null) {
+            KMOrb v = new KMOrb(s);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1,
+                (int) (190 * s.getResources().getDisplayMetrics().density),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT);
+            lp.gravity = android.view.Gravity.BOTTOM;
+            try { wm.addView(v, lp); } catch (Throwable e) { orb = null; return; }
+            orb = v;
+        }
+        orb.state = state;
+        if (words != null) orb.words = words;
+    }
+    static void level(float rms) { if (orb != null) orb.level = Math.max(0, Math.min(1, rms / 10f)); }
+
     private final List<AccessibilityNodeInfo> nodes = new ArrayList<>();
     private static final Pattern RISKY = Pattern.compile("(?i)\\b(pay|buy|purchase|order|checkout|send|transfer|withdraw|confirm|delete|remove|erase|reset|uninstall|subscribe|post|publish|donate|book|allow|install)\\b");
     private static final Pattern SENSITIVE = Pattern.compile("(?i)bank|pay|wallet|opay|kuda|money|crypto|binance|settings|packageinstaller|permissioncontroller|vending");
@@ -22,7 +50,7 @@ public class KMAccess extends AccessibilityService {
     @Override protected void onServiceConnected() { me = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
     @Override public void onInterrupt() { }
-    @Override public boolean onUnbind(Intent i) { me = null; return false; }
+    @Override public boolean onUnbind(Intent i) { orb(null, null); me = null; return false; }
 
     static String run(Context c, String json) {
         try {
@@ -54,6 +82,19 @@ public class KMAccess extends AccessibilityService {
                 return "Opened. Read the screen next.";
             }
             return "No app named " + q;
+        }
+        if (act.equals("scroll")) {
+            // vertical only: sideways swipes can delete or archive without asking
+            boolean up = "up".equals(a.optString("text"));
+            android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(m.widthPixels / 2f, m.heightPixels * (up ? 0.3f : 0.65f));
+            path.lineTo(m.widthPixels / 2f, m.heightPixels * (up ? 0.65f : 0.3f));
+            boolean ok = dispatchGesture(new android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 400)).build(), null, null);
+            Thread.sleep(700);
+            nodes.clear();
+            return ok ? "Scrolled. Read the screen again." : "Could not scroll";
         }
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return "Screen not readable (locked?)";
