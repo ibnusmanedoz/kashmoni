@@ -9,10 +9,10 @@ Check: `node --check` on changed .js, `python3 -m py_compile` for the helper, th
 Ship: commit + push → GitHub Actions builds the APK (~8 min). `VERSION`/versionCode come from the build number.
 
 Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI builds from main.
-Last shipped: build-97 (2027-01-01, wake word starts a new chat; run 97 green). Pending: build-98 (voice orb + scroll, uncommitted at time of writing); build-94 (2027-01-01, wake diagnostics); build-95 (mic handed back while sound plays / app open / on a call); build-96 (2027-01-01, released: tag build-96, run 96 green, APK 80.8 MB; Claude's hands-free v2 patch: silent Vosk wake word, spoken replies, phone control + notifications - see below). build-92 (2027-01-01, sound-alike matcher); build-93 (wake diagnostics in the notification + PC Hands-free block). Earlier: build-91 - background wake word (WakeService). Earlier: build-90 video attachments (ext 1.5.11), build-87 Android helper Test fix, build-77 rollback of the 2026-12-29 agent features. Helper python 1.8.0.
+Last shipped: build-98 (2027-01-01 07:18Z, run 98 green, APK 80.8 MB: voice orb overlay + phone `scroll`). Before: build-97 (2027-01-01, wake word starts a new chat; run 97 green). Pending: build-98 (voice orb + scroll, uncommitted at time of writing); build-94 (2027-01-01, wake diagnostics); build-95 (mic handed back while sound plays / app open / on a call); build-96 (2027-01-01, released: tag build-96, run 96 green, APK 80.8 MB; Claude's hands-free v2 patch: silent Vosk wake word, spoken replies, phone control + notifications - see below). build-92 (2027-01-01, sound-alike matcher); build-93 (wake diagnostics in the notification + PC Hands-free block). Earlier: build-91 - background wake word (WakeService). Earlier: build-90 video attachments (ext 1.5.11), build-87 Android helper Test fix, build-77 rollback of the 2026-12-29 agent features. Helper python 1.8.0.
 
 Recent changes (newest first)
-- **2027-01-01 (7): voice orb + phone `scroll` (build-98, in progress).** User added animation and
+- **2027-01-01 (7): voice orb + phone `scroll` (build-98, released 07:18Z).** User added animation and
   scrolling himself and supplied `kashmoni-orb-scroll.patch`; applied with `git apply --3way`
   (index had it staged): new `KMOrb.java`, `KMAccess.orb()/level()` + action `scroll`
   (`dispatchGesture`), `access.xml` `canPerformGestures`, WakeService shows the orb for
