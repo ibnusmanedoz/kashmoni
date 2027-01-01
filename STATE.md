@@ -12,6 +12,13 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: build-94 (2027-01-01, wake diagnostics); build-95 (mic handed back while sound plays / app open / on a call); build-96 (2027-01-01, released: tag build-96, run 96 green, APK 80.8 MB; Claude's hands-free v2 patch: silent Vosk wake word, spoken replies, phone control + notifications - see below). build-92 (2027-01-01, sound-alike matcher); build-93 (wake diagnostics in the notification + PC Hands-free block). Earlier: build-91 - background wake word (WakeService). Earlier: build-90 video attachments (ext 1.5.11), build-87 Android helper Test fix, build-77 rollback of the 2026-12-29 agent features. Helper python 1.8.0.
 
 Recent changes (newest first)
+- **2027-01-01 (6): wake word starts a new chat (build-97, in CI).** User: "hey kash"
+  should always begin a new chat instead of taking over the current one. `WakeService`
+  now flags requests that came from the wake word / Talk button (`freshNext`), passes
+  `fresh` to `MainActivity.deliverWake` (prefixed with SOH `\001` in `pendingWake`), and
+  `KMApp.onWake` (tools/make_app_js.py) resets `current` to null before `send()` when the
+  flag is set. Follow-ups in the spoken conversation keep the same chat. Also told user
+  how to get past Play Protect blocking build-96 (Auto Blocker + Play Protect scanning off).
 - **2027-01-01 (5): hands-free v2 - Claude's patch applied (build-96).** User attached
   `kashmoni-handsfree.patch` (from Claude) and asked to apply it verbatim: `git apply --3way`
   on a clean main (all preimage blobs matched cd5ddc6). WakeService replaced by a Vosk

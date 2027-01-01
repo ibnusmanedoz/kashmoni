@@ -17,6 +17,7 @@ public class WakeService extends Service {
     private static volatile WakeService me;
     private final Handler h = new Handler(Looper.getMainLooper());
     private volatile boolean alive, listening, muted;
+    private volatile boolean freshNext;   // the next request was started by the wake word / Talk button: new chat
     private volatile int queued;
     private boolean replyDone;
     private Model model;
@@ -102,6 +103,7 @@ public class WakeService extends Service {
 
     private void interrupt() {
         muted = true; queued = 0; replyDone = false;
+        freshNext = true;   // "hey Kash" (or Talk) starts a new chat; follow-ups stay in it
         if (tts != null) tts.stop();
         listen();
     }
@@ -117,10 +119,12 @@ public class WakeService extends Service {
                     ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     String t = l == null || l.isEmpty() ? "" : l.get(0).trim();
                     listening = false;
+                    boolean fresh = freshNext;
+                    freshNext = false;
                     if (t.isEmpty() || t.toLowerCase(Locale.ROOT).matches("(stop|that's all|goodbye|bye|never ?mind)")) { note("Waiting for wake word"); return; }
                     muted = false;
                     note("Thinking: " + t);
-                    MainActivity.deliverWake(WakeService.this, t);
+                    MainActivity.deliverWake(WakeService.this, t, fresh);
                 }
                 public void onError(int e) { listening = false; note("Waiting for wake word"); }
                 public void onReadyForSpeech(Bundle b) { note("Listening..."); }

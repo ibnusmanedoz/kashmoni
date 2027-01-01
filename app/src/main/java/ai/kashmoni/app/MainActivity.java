@@ -639,9 +639,9 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ wake word (WakeService)
 
-    /** Called by WakeService when the wake phrase and a request were heard. */
-    static void deliverWake(Context c, String cmd) {
-        pendingWake = cmd;
+    /** Called by WakeService when the wake phrase and a request were heard. fresh = start a new chat for it. */
+    static void deliverWake(Context c, String cmd, boolean fresh) {
+        pendingWake = (fresh ? "\001" : "") + cmd;   // SOH = open a new chat for this request
         pendingWakeAt = System.currentTimeMillis();
         if (cur == null) try {   // stay behind whatever the user is doing
             c.startActivity(new Intent(c, MainActivity.class)
@@ -664,7 +664,7 @@ public class MainActivity extends Activity {
         }, Math.max(0, delayMs));
     }
 
-    /** The request waiting for this page, or "" - taken once. */
+    /** The request waiting for this page, or "" - taken once. Starts with SOH (0x01) when it must open a new chat. */
     static String takeWake() {
         String c = pendingWake;
         if (c == null) return "";

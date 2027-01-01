@@ -6420,12 +6420,24 @@ Fix the code and call create_3d_model again.`;
       autosize();
       $("input").focus();
     },
-    // The background wake-word service heard "Kash, ..." and handed us the request.
+    // The background wake-word service heard "Kash, ..." (or Talk / an interrupt was tapped) and handed us the request.
+    // Those always start a NEW chat; only the follow-ups of the spoken conversation stay in it.
     onWake(text) {
-      const t = String(text || "").trim();
+      let raw = String(text || "");
+      const fresh = raw.charCodeAt(0) === 1;
+      if (fresh) raw = raw.slice(1);
+      const t = raw.trim();
       if (!t) return;
       native.showChat();
       stopSpeaking();
+      if (fresh) {
+        current = null;
+        render();
+        saveChats();
+        renderHistory();
+        showStatusOfCurrent();
+        closeHistory();
+      }
       voiceTurn = true;
       send(t);
     }
