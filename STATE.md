@@ -12,6 +12,15 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: build-98 (2027-01-01 07:18Z, run 98 green, APK 80.8 MB: voice orb overlay + phone `scroll`). Before: build-97 (2027-01-01, wake word starts a new chat; run 97 green). Pending: build-98 (voice orb + scroll, uncommitted at time of writing); build-94 (2027-01-01, wake diagnostics); build-95 (mic handed back while sound plays / app open / on a call); build-96 (2027-01-01, released: tag build-96, run 96 green, APK 80.8 MB; Claude's hands-free v2 patch: silent Vosk wake word, spoken replies, phone control + notifications - see below). build-92 (2027-01-01, sound-alike matcher); build-93 (wake diagnostics in the notification + PC Hands-free block). Earlier: build-91 - background wake word (WakeService). Earlier: build-90 video attachments (ext 1.5.11), build-87 Android helper Test fix, build-77 rollback of the 2026-12-29 agent features. Helper python 1.8.0.
 
 Recent changes (newest first)
+- **2027-01-01 (9): Wake-word accuracy + call confirmation + orb above the nav bar (build-100, pushed).**
+  Two user patches (`kashmoni-wake-fix.patch`, `kashmoni-navbar-fix.patch`) both failed `git apply` (WakeService /
+  KMAccess moved since they were made) and were applied by hand. WakeService: grammar now `["<wake>","hey",
+  "hey google","okay google","[unk]"]`, `k.setWords(true)`, AudioRecord `VOICE_RECOGNITION` (was
+  VOICE_COMMUNICATION), wake only on a finished phrase + new `sure(json, want)` (text contains the phrase, every
+  wake word conf >= 0.85) instead of partial results. `web/tools-android.js` PHONE description: read the on-screen
+  name, ask the user, call only after a yes (bundle rebuilt with build-web.sh). KMAccess.orb(): overlay 190dp ->
+  120dp, `lp.setFitInsetsTypes(0)`, `lp.y` = navigation-bar inset on API 30+ so it sits above the gesture strip.
+  CODEMAP updated. Checks: build-web.sh OK, node --check OK. NOT device-tested.
 - **2027-01-01 (8): Edge voice in hands-free replies + no approval prompts (build-99, released 07:54Z, run 99 green, APK 77.0 MB).** Two
   user patches applied: (1) `kashmoni-edge-voice.patch` (`git apply --exclude='*WakeService.java'`):
   `Bridge.sayClip(text, b64)` -> `WakeService.say(text, clip)` queue of pairs, clip = base64 MP3 from the

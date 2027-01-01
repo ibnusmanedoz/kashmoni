@@ -29,10 +29,14 @@ public class KMAccess extends AccessibilityService {
         if (orb == null) {
             KMOrb v = new KMOrb(s);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1,
-                (int) (190 * s.getResources().getDisplayMetrics().density),
+                (int) (120 * s.getResources().getDisplayMetrics().density),
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT);
             lp.gravity = android.view.Gravity.BOTTOM;
+            // sit above the navigation bar (or gesture strip) so it stays usable
+            if (android.os.Build.VERSION.SDK_INT >= 30) lp.setFitInsetsTypes(0);
+            if (android.os.Build.VERSION.SDK_INT >= 30) lp.y = wm.getCurrentWindowMetrics().getWindowInsets()
+                .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars()).bottom;
             try { wm.addView(v, lp); } catch (Throwable e) { orb = null; return; }
             orb = v;
         }

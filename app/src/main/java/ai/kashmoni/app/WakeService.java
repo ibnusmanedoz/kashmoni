@@ -92,20 +92,35 @@ public class WakeService extends Service {
         while (alive) {
             if (blocked()) { SystemClock.sleep(400); continue; }
             AudioRecord r = null;
-            try (Recognizer k = new Recognizer(model, 16000f, "[\"" + want + "\", \"[unk]\"]")) {
-                r = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 16000);
+            try (Recognizer k = new Recognizer(model, 16000f, "[\"" + want + "\", \"hey\", \"hey google\", \"okay google\", \"[unk]\"]")) {
+                k.setWords(true);
+                r = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, 16000);
                 r.startRecording();
                 short[] buf = new short[3200];
                 while (alive && !blocked()) {
                     int n = r.read(buf, 0, buf.length);
                     if (n <= 0) break;
-                    String out = k.acceptWaveForm(buf, n) ? k.getResult() : k.getPartialResult();
-                    if (out.contains(want)) { listening = true; h.post(this::interrupt); break; }
+                    // only finished phrases count: partial guesses jump to the wake word on "hey" alone
+                    if (k.acceptWaveForm(buf, n) && sure(k.getResult(), want)) { listening = true; h.post(this::interrupt); break; }
                 }
             } catch (Exception e) { SystemClock.sleep(2000); }
             finally { if (r != null) r.release(); }
             SystemClock.sleep(100);
         }
+    }
+
+    /** The whole wake phrase was heard, each word with high confidence. */
+    private static boolean sure(String json, String want) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(json);
+            if (!(" " + o.optString("text") + " ").contains(" " + want + " ")) return false;
+            org.json.JSONArray a = o.getJSONArray("result");
+            for (int i = 0; i < a.length(); i++) {
+                org.json.JSONObject x = a.getJSONObject(i);
+                if (want.contains(x.getString("word")) && x.getDouble("conf") < 0.85) return false;
+            }
+            return true;
+        } catch (Exception e) { return false; }
     }
 
     private void interrupt() {
