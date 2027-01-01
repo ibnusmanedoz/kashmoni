@@ -2955,6 +2955,9 @@ function wakeWordNow() {
 }
 function renderWakeState() {
   const el = $("s-wake-state");
+  // hands-free listening only exists in the Android app, so the whole block is hidden elsewhere
+  const block = $("wakeBlock");
+  if (block && !PLATFORM.wake) block.style.display = "none";
   if (!el || !PLATFORM.wake) return;
   if (!settings.wakeOn) { el.textContent = "Off."; return; }
   const w = wakeWordNow();

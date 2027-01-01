@@ -191,6 +191,19 @@
       </label>
       <div class="hint">Needs once on the PC:  pip install faster-whisper   (the first use downloads the voice model, about 150 MB). On the phone, voice typing uses Android's own engine inside the app.</div>
 
+      <div id="wakeBlock">
+        <h3>Hands-free (wake word)</h3>
+        <label>Listen for my wake word in the background
+          <select id="s-wakeOn" class="field">
+            <option value="off">Off</option>
+            <option value="on">On - keep listening while the app is in the background</option>
+          </select>
+        </label>
+        <label>Wake word<input id="s-wakeWord" class="field" placeholder="kash" autocapitalize="off" autocomplete="off"></label>
+        <div class="hint">Say "Kash, what's the weather?" - the app opens, sends the request and reads the reply aloud. It uses Android's own speech recognition with no network and no cost, in a foreground service: a permanent notification stays while it listens and the battery drains faster. One word ("kash") hears more false starts than two ("hey kash" or "kash moni").</div>
+        <div class="hint" id="s-wake-state"></div>
+      </div>
+
       <h3>Workspace helper</h3>
       <label>Address<input id="s-helperUrl" class="field" placeholder="http://127.0.0.1:8765"></label>
       <label>Token<input id="s-helperToken" class="field" type="password" placeholder="printed when the helper starts" autocomplete="off"></label>

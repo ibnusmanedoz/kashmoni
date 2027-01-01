@@ -51,7 +51,10 @@ public class WakeService extends Service implements RecognitionListener {
     private long lastAt = 0;               // last sign of life from the recogniser
     private String curPhrase = "";
     private int errors = 0;
-    private boolean offlinePref = true;   // set false if the offline engine is not installed
+    private boolean offlinePref = true;    // set false if the offline engine is not installed
+    private PendingIntent pi;             // notification tap target
+    private String said = "";              // last line shown in the notification
+    private long saidAt = 0;               // when the notification was last changed
 
     public static void start(Context c) {
         try { c.startForegroundService(new Intent(c, WakeService.class)); } catch (Exception ignored) { }
@@ -87,7 +90,7 @@ public class WakeService extends Service implements RecognitionListener {
         }
         String ph = phrase(this);
         Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("Kash Moni is listening")
@@ -114,7 +117,7 @@ public class WakeService extends Service implements RecognitionListener {
         }
         if (rec == null) {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                try { nm.notify(ID, n); } catch (Exception ignored) { }
+                note("No speech recogniser on this phone - install Speech Recognition & Synthesis", true);
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -130,6 +133,41 @@ public class WakeService extends Service implements RecognitionListener {
         inCommand = false;
         listen(100);
         return START_STICKY;
+    }
+
+    /** Show a short live status line in the ongoing notification (throttled). */
+    private void note(String text, boolean force) {
+        try {
+            long now = System.currentTimeMillis();
+            if (!force && (text.equals(said) || now - saidAt < 900)) return;
+            said = text; saidAt = now;
+            Notification.Builder b = new Notification.Builder(this, CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                    .setContentTitle("Kash Moni is listening")
+                    .setContentText(text)
+                    .setStyle(new Notification.BigTextStyle().bigText(text))
+                    .setContentIntent(pi)
+                    .setOngoing(true);
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            nm.notify(ID, b.build());
+        } catch (Throwable ignored) { }
+    }
+
+    private static String errName(int e) {
+        switch (e) {
+            case SpeechRecognizer.ERROR_AUDIO: return "audio";
+            case SpeechRecognizer.ERROR_CLIENT: return "client";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: return "no permission";
+            case SpeechRecognizer.ERROR_NETWORK: return "network";
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: return "network timeout";
+            case SpeechRecognizer.ERROR_NO_MATCH: return "no match";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "busy";
+            case SpeechRecognizer.ERROR_SERVER: return "server";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: return "silence";
+            case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED: return "language not supported";
+            case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE: return "language unavailable";
+            default: return "code " + e;
+        }
     }
 
     @Override
@@ -180,7 +218,8 @@ public class WakeService extends Service implements RecognitionListener {
             if (!want || rec == null) return;
             if (System.currentTimeMillis() - lastAt > 25000) {
                 lastAt = System.currentTimeMillis();
-                try { rec.cancel(); } catch (Exception ignored) { }
+                note("no sign of the recogniser - restarting it", true);
+                resetRecognizer();
                 listen(400);
             }
         }
@@ -195,7 +234,10 @@ public class WakeService extends Service implements RecognitionListener {
         } catch (Exception ignored) { }
     }
 
-    @Override public void onReadyForSpeech(Bundle b) { lastAt = System.currentTimeMillis(); errors = 0; }
+    @Override public void onReadyForSpeech(Bundle b) {
+        lastAt = System.currentTimeMillis(); errors = 0;
+        note("listening for \"" + curPhrase + "\"", true);
+    }
     @Override public void onBeginningOfSpeech() { lastAt = System.currentTimeMillis(); }
     @Override public void onRmsChanged(float v) { }
     @Override public void onBufferReceived(byte[] b) { }
@@ -210,6 +252,8 @@ public class WakeService extends Service implements RecognitionListener {
     public void onError(int error) {
         lastAt = System.currentTimeMillis();
         Log.i("KMWake", "error " + error + " offline=" + offlinePref);
+        if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            note("listening · error: " + errName(error) + (offlinePref ? "" : " (online engine)"), false);
         if (!want) return;
         long wait;
         if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) { wait = 1200; }
@@ -237,6 +281,7 @@ public class WakeService extends Service implements RecognitionListener {
         for (String t : r) {
             if (t == null) continue;
             Log.i("KMWake", (isFinal ? "heard: " : "part: ") + t);
+            note("heard: \"" + t + "\"", false);
             if (tryDetect(norm(t), isFinal)) return;
         }
         if (isFinal) listen(120);
@@ -252,13 +297,17 @@ public class WakeService extends Service implements RecognitionListener {
             String rest = norm.substring(end).trim();
             if (rest.startsWith("moni")) rest = rest.substring(4).trim();     // "kash moni ..." works too
             if (rest.length() >= 2) {
-                if (isFinal) { deliver(rest); return true; }
+                if (isFinal) { note("wake word heard - sending: \"" + rest + "\"", true); deliver(rest); return true; }
+                note("wake word heard - go ahead", true);
                 inCommand = true;
                 commandUntil = System.currentTimeMillis() + 10000;
                 return false;
             }
             // only the wake word so far
-            if (isFinal) { inCommand = true; commandUntil = System.currentTimeMillis() + 10000; }
+            if (isFinal) {
+                note("wake word heard - go ahead", true);
+                inCommand = true; commandUntil = System.currentTimeMillis() + 10000;
+            }
             return false;
         }
         // waiting for the request: this whole utterance is it

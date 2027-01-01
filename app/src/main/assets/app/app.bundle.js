@@ -6062,6 +6062,8 @@ Fix the code and call create_3d_model again.`;
   }
   function renderWakeState() {
     const el = $("s-wake-state");
+    const block = $("wakeBlock");
+    if (block && !PLATFORM.wake) block.style.display = "none";
     if (!el || !PLATFORM.wake) return;
     if (!settings.wakeOn) {
       el.textContent = "Off.";
