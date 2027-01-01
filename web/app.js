@@ -2962,8 +2962,8 @@ function renderWakeState() {
   if (!settings.wakeOn) { el.textContent = "Off."; return; }
   const w = wakeWordNow();
   el.textContent = PLATFORM.wakeRunning()
-    ? `Listening in the background for "${w}". Say "${w}, what's the weather?" - the reply is read aloud.`
-    : "Not listening yet: allow the microphone when Android asks (then save again if it still says this).";
+    ? `Listening in the background for "${w}". Say "${w}, what's the weather?" - the reply is read aloud. The microphone is handed back while sound is playing, on a call, or while this app is open.`
+    : `Not listening. Save again to restart it (or switch hands-free off and on) - allow the microphone if Android asks.`;
 }
 function applyWake() {
   if (!PLATFORM.wake) return;

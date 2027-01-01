@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
     private static final int PICK_FILES = 42;
     private static final int VOICE = 43;
     private static final int MIC_PERMISSION = 44;
-    private static volatile boolean appForeground = false; // screen in front of the user (see onResume/onPause)
+    static volatile boolean appForeground = false;           // screen in front of the user (see onResume/onPause)
     private static volatile boolean taskRunning = false;   // a chat task is working right now
     private static volatile MainActivity cur;              // the live screen (for WakeService)
     private static volatile String pendingWake = null;     // wake-word request waiting for the page

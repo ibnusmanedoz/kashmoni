@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -39,6 +40,7 @@ public class WakeService extends Service implements RecognitionListener {
 
     private static final String CHANNEL = "km_wake";
     private static final int ID = 9;
+    private static final String ACTION_STOP = "ai.kashmoni.app.WAKE_STOP";
     private static final String PREFS = "kmwake";
     public static volatile boolean running = false;
 
@@ -46,6 +48,8 @@ public class WakeService extends Service implements RecognitionListener {
     private Handler h;
     private PowerManager.WakeLock wake;
     private boolean want = false;          // listening should be active
+    private boolean paused = false;        // mic given back for now (media playing / call / app open)
+    private AudioManager am;               // used to notice other apps' sound
     private boolean inCommand = false;     // wake word heard, waiting for the request
     private long commandUntil = 0;
     private long lastAt = 0;               // last sign of life from the recogniser
@@ -82,6 +86,7 @@ public class WakeService extends Service implements RecognitionListener {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm.getNotificationChannel(CHANNEL) == null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Listening for the wake word", NotificationManager.IMPORTANCE_LOW);
@@ -91,12 +96,7 @@ public class WakeService extends Service implements RecognitionListener {
         String ph = phrase(this);
         Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification n = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Kash Moni is listening")
-                .setContentText("Say \"" + ph + "\" then your request. Tap to open.")
-                .setContentIntent(pi)
-                .setOngoing(true)
+        Notification n = nb("Kash Moni is listening", "Say \"" + ph + "\" then your request. Tap to open.")
                 .build();
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
@@ -127,6 +127,9 @@ public class WakeService extends Service implements RecognitionListener {
             } catch (Exception e) { stopSelf(); return START_NOT_STICKY; }
             h.post(watchdog);
         }
+        h.removeCallbacks(pauseTask);
+        paused = false;
+        h.postDelayed(pauseTask, 1200);
         running = true;
         want = true;
         errors = 0;
@@ -135,19 +138,27 @@ public class WakeService extends Service implements RecognitionListener {
         return START_STICKY;
     }
 
+    /** One builder for every "listening" notification, with the Stop listening button. */
+    private Notification.Builder nb(String title, String text) {
+        Intent stop = new Intent(this, WakeService.class).setAction(ACTION_STOP);
+        PendingIntent spi = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Stop listening", spi).build());
+    }
+
     /** Show a short live status line in the ongoing notification (throttled). */
     private void note(String text, boolean force) {
         try {
             long now = System.currentTimeMillis();
             if (!force && (text.equals(said) || now - saidAt < 900)) return;
             said = text; saidAt = now;
-            Notification.Builder b = new Notification.Builder(this, CHANNEL)
-                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                    .setContentTitle("Kash Moni is listening")
-                    .setContentText(text)
-                    .setStyle(new Notification.BigTextStyle().bigText(text))
-                    .setContentIntent(pi)
-                    .setOngoing(true);
+            Notification.Builder b = nb("Kash Moni is listening", text);
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             nm.notify(ID, b.build());
         } catch (Throwable ignored) { }
@@ -185,14 +196,14 @@ public class WakeService extends Service implements RecognitionListener {
     // ------------------------------------------------------------------ listening loop
 
     private void listen(long delay) {
-        if (h == null) return;
+        if (h == null || paused) return;
         h.removeCallbacks(listenTask);
         h.postDelayed(listenTask, Math.max(0, delay));
     }
 
     private final Runnable listenTask = new Runnable() {
         @Override public void run() {
-            if (!want || rec == null) return;
+            if (!want || rec == null || paused) return;
             long now = System.currentTimeMillis();
             if (inCommand && now > commandUntil) inCommand = false;
             Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -215,7 +226,7 @@ public class WakeService extends Service implements RecognitionListener {
         @Override public void run() {
             if (h == null) return;
             h.postDelayed(this, 8000);
-            if (!want || rec == null) return;
+            if (!want || rec == null || paused) return;
             if (System.currentTimeMillis() - lastAt > 25000) {
                 lastAt = System.currentTimeMillis();
                 note("no sign of the recogniser - restarting it", true);
@@ -224,6 +235,47 @@ public class WakeService extends Service implements RecognitionListener {
             }
         }
     };
+
+    /**
+     * Every 1.2 s: is the microphone wanted right now? It is handed back (recogniser cancelled)
+     * while another app plays sound, during a call, and while the Kash Moni screen is open, so
+     * videos and voice notes work normally. Listening starts again when things go quiet.
+     */
+    private final Runnable pauseTask = new Runnable() {
+        @Override public void run() {
+            if (h == null) return;
+            h.postDelayed(this, 1200);
+            if (!want) return;
+            String why = pauseReason();
+            if (why != null && !paused) {
+                paused = true;
+                h.removeCallbacks(listenTask);
+                try { if (rec != null) rec.cancel(); } catch (Exception ignored) { }
+                note("paused - " + why + " (microphone is free)", true);
+            } else if (why == null && paused) {
+                paused = false;
+                lastAt = System.currentTimeMillis();
+                errors = 0;
+                inCommand = false;
+                note("listening for \"" + curPhrase + "\"", true);
+                listen(400);
+            }
+        }
+    };
+
+    /** Why the mic should be left alone right now (null = go ahead and listen). */
+    private String pauseReason() {
+        try {
+            if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null) {
+                int m = am.getMode();
+                if (m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_IN_COMMUNICATION) return "a call is on";
+                if (am.isMusicActive()) return "another app is playing sound";
+            }
+            if (MainActivity.appForeground) return "the app is open";
+        } catch (Throwable ignored) { }
+        return null;
+    }
 
     private void resetRecognizer() {
         try { if (rec != null) { rec.cancel(); rec.destroy(); } } catch (Exception ignored) { }
