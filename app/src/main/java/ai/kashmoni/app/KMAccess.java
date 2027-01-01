@@ -1,18 +1,16 @@
 package ai.kashmoni.app;
 
 import android.accessibilityservice.AccessibilityService;
-import android.app.AlertDialog;
 import android.content.*;
 import android.content.pm.ResolveInfo;
 import android.os.*;
 import android.view.WindowManager;
 import android.view.accessibility.*;
 import java.util.*;
-import java.util.concurrent.*;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
 
-/** Reads and operates other apps. Risky taps need the user's Allow, enforced here rather than by the model. */
+/** Reads and operates other apps. No prompts; payments are refused here rather than by the model. */
 public class KMAccess extends AccessibilityService {
     private static volatile KMAccess me;
     private static KMOrb orb;
@@ -44,9 +42,12 @@ public class KMAccess extends AccessibilityService {
     static void level(float rms) { if (orb != null) orb.level = Math.max(0, Math.min(1, rms / 10f)); }
 
     private final List<AccessibilityNodeInfo> nodes = new ArrayList<>();
-    private static final Pattern RISKY = Pattern.compile("(?i)\\b(pay|buy|purchase|order|checkout|send|transfer|withdraw|confirm|delete|remove|erase|reset|uninstall|subscribe|post|publish|donate|book|allow|install)\\b");
-    private static final Pattern SENSITIVE = Pattern.compile("(?i)bank|pay|wallet|opay|kuda|money|crypto|binance|settings|packageinstaller|permissioncontroller|vending");
-
+    // No approval prompts. Money is blocked outright.
+    private static final Pattern PAY = Pattern.compile("(?i)\\b(pay|pay now|buy|purchase|checkout|check out|place order|order now|transfer|withdraw|send money|subscribe|donate|top ?up|recharge|airtime|book and pay)\\b");
+    private static final Pattern NEXT = Pattern.compile("(?i)\\b(confirm|continue|submit|proceed|ok|done)\\b");
+    private static final Pattern CHECKOUT = Pattern.compile("(?i)card number|cvv|checkout|payment|order total|transaction pin");
+    private static final Pattern MONEY_APP = Pattern.compile("(?i)bank|pay|wallet|opay|kuda|money|crypto|binance|vending");
+    private static final String NO = "Blocked: Kash Moni cannot make payments. The user must do this part.";
     @Override protected void onServiceConnected() { me = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
     @Override public void onInterrupt() { }
@@ -83,6 +84,8 @@ public class KMAccess extends AccessibilityService {
             }
             return "No app named " + q;
         }
+        AccessibilityNodeInfo top = getRootInActiveWindow();
+        if (top != null && MONEY_APP.matcher(String.valueOf(top.getPackageName())).find()) return NO;
         if (act.equals("scroll")) {
             // vertical only: sideways swipes can delete or archive without asking
             boolean up = "up".equals(a.optString("text"));
@@ -109,13 +112,13 @@ public class KMAccess extends AccessibilityService {
         AccessibilityNodeInfo n = nodes.get(a.getInt("n"));
         if (!n.refresh() || !pkg.contentEquals(n.getPackageName())) return "Screen changed. Read it again.";
         if (act.equals("type")) {
+            if (a.getString("text").matches("(?s).*\\*\\d.*#.*")) return NO;   // USSD money codes
             Bundle v = new Bundle();
             v.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, a.getString("text"));
             return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, v) ? "typed" : "could not type there";
         }
         String label = label(n, 0).trim();
-        if ((label.isEmpty() || RISKY.matcher(label).find() || SENSITIVE.matcher(pkg).find()) && !approve("Tap \"" + label + "\" in " + pkg + "?"))
-            return "The user did not approve. Do not retry.";
+        if (PAY.matcher(label).find() || (NEXT.matcher(label).find() && CHECKOUT.matcher(label(root, 0)).find())) return NO;
         if (!n.refresh()) return "Screen changed. Read it again.";
         while (n != null && !n.isClickable()) n = n.getParent();
         return n != null && n.performAction(AccessibilityNodeInfo.ACTION_CLICK) ? "tapped" : "could not tap";
@@ -139,22 +142,5 @@ public class KMAccess extends AccessibilityService {
             nodes.add(n);
         }
         for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), b);
-    }
-
-    private boolean approve(String q) throws InterruptedException {
-        CountDownLatch done = new CountDownLatch(1);
-        boolean[] yes = {false};
-        AlertDialog[] d = {null};
-        Handler h = new Handler(Looper.getMainLooper());
-        h.post(() -> {
-            d[0] = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Kash Moni needs your OK").setMessage(q)
-                .setPositiveButton("Allow", (x, w) -> yes[0] = true).setNegativeButton("No", null)
-                .setOnDismissListener(x -> done.countDown()).create();
-            d[0].getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-            d[0].show();
-        });
-        done.await(30, TimeUnit.SECONDS);
-        h.post(() -> { if (d[0] != null) d[0].dismiss(); });
-        return yes[0];
     }
 }

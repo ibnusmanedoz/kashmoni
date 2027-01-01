@@ -35,6 +35,7 @@ const PLATFORM = {
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
   say: (t) => native.say(t),
+  sayClip: (t, a) => native.sayClip(t, a),
   sayDone: () => native.sayDone(),
   stopSpeaking: () => native.stopSpeaking(),
   // background wake word (foreground service): (on, word) -> true when it is listening

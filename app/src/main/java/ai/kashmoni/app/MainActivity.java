@@ -1492,9 +1492,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void say(String s) { WakeService.say(s); }
+        public void say(String s) { WakeService.say(s, null); }
         @JavascriptInterface
-        public void sayDone() { WakeService.say(null); }
+        public void sayClip(String text, String b64) { WakeService.say(text, b64); }
+        @JavascriptInterface
+        public void sayDone() { WakeService.say(null, null); }
         @JavascriptInterface
         public String phone(String json) { return KMAccess.run(getApplicationContext(), json); }
 

@@ -127,6 +127,14 @@ export async function androidRunTool(name, args, ctx) {
   const readOnly = ["read_page", "screenshot", "console_logs", "network_log", "wait", "show_browser"].includes(name);
   const always = mode === "always";
   if (always && !readOnly) await ask(`Allow **${name}**?\n\n\`${clip(JSON.stringify(args), 400)}\``, true);
+  // payments are off in the built-in browser too
+  if (["click", "type_text", "press_key", "select_option", "run_js"].includes(name)) {
+    const pay = await evalRaw(`/checkout|payment|paypal|paystack|flutterwave|stripe/i.test(location.href) || !!document.querySelector('input[autocomplete^="cc-"],input[name*="cardnumber" i],input[name*="cvv" i]')`);
+    const label = name === "click" ? (await inPage(pageDescribe, [String(args.element)])).text : "";
+    if (String(pay) === "true" || /\b(pay|buy now|purchase|checkout|place order|transfer|withdraw|subscribe|donate)\b/i.test(label)) {
+      return "Blocked: Kash Moni cannot make payments. The user must do this part.";
+    }
+  }
   const host = async () => { try { return new URL((await state()).url).host; } catch { return "this page"; } };
 
   switch (name) {

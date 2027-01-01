@@ -22,6 +22,8 @@ public class WakeService extends Service {
     private boolean replyDone;
     private Model model;
     private TextToSpeech tts;
+    private MediaPlayer player;
+    private final ArrayDeque<String[]> queue = new ArrayDeque<>();
     private SpeechRecognizer rec;
     private Thread loop;
 
@@ -64,7 +66,7 @@ public class WakeService extends Service {
         tts = new TextToSpeech(this, s -> {
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 public void onStart(String u) { }
-                public void onDone(String u) { h.post(() -> { if (queued > 0) queued--; followUp(); }); }
+                public void onDone(String u) { h.post(() -> { if (!"note".equals(u)) finished(); }); }
                 public void onError(String u) { onDone(u); }
             });
         });
@@ -107,9 +109,9 @@ public class WakeService extends Service {
     }
 
     private void interrupt() {
-        muted = true; queued = 0; replyDone = false;
+        muted = true; replyDone = false;
         freshNext = true;   // "hey Kash" (or Talk) starts a new chat; follow-ups stay in it
-        if (tts != null) tts.stop();
+        silence();
         listen();
     }
 
@@ -153,25 +155,49 @@ public class WakeService extends Service {
     static void dismiss() {
         WakeService w = me;
         if (w != null) {
-            w.muted = true; w.queued = 0; w.listening = false;
+            w.muted = true; w.listening = false;
+            w.silence();
             w.h.removeCallbacksAndMessages(null);
             if (w.rec != null) { w.rec.destroy(); w.rec = null; }
-            if (w.tts != null) w.tts.stop();
             w.note("Waiting for wake word");
         } else KMAccess.orb(null, null);
     }
 
-    /** One sentence of the reply; null = the reply is finished. */
-    static void say(String s) {
+    /** Queue a sentence (phone voice) or an Edge clip; both null = the reply is finished. */
+    static void say(String text, String clip) {
         WakeService w = me;
         if (w == null) return;
         w.h.post(() -> {
             if (w.muted || w.tts == null) return;
-            if (s == null) { w.replyDone = true; w.followUp(); return; }
-            w.queued++;
-            KMAccess.orb("Speaking", s);
-            w.tts.speak(s, TextToSpeech.QUEUE_ADD, null, "km" + System.nanoTime());
+            if (text == null && clip == null) { w.replyDone = true; w.followUp(); return; }
+            w.queue.add(new String[]{text, clip});
+            if (w.queued++ == 0) w.playNext();
         });
+    }
+    private void playNext() {
+        String[] it = queue.poll();
+        if (it == null) return;
+        KMAccess.orb("Speaking", it[0] == null ? "" : it[0]);
+        if (it[1] == null) { tts.speak(it[0], TextToSpeech.QUEUE_ADD, null, "km" + System.nanoTime()); return; }
+        try {
+            java.io.File f = new java.io.File(getCacheDir(), "km-say.mp3");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { o.write(android.util.Base64.decode(it[1], 0)); }
+            player = new MediaPlayer();
+            player.setDataSource(f.getPath());
+            player.setOnCompletionListener(p -> finished());
+            player.prepare();
+            player.start();
+        } catch (Exception e) { finished(); }
+    }
+    private void finished() {
+        if (player != null) { player.release(); player = null; }
+        if (queued > 0) queued--;
+        if (queued > 0) playNext(); else followUp();
+    }
+    private void silence() {
+        queue.clear(); queued = 0;
+        if (player != null) { player.release(); player = null; }
+        if (tts != null) tts.stop();
     }
     private void followUp() {
         if (replyDone && queued == 0 && !muted && !listening) { replyDone = false; listen(); }
@@ -187,6 +213,7 @@ public class WakeService extends Service {
         h.removeCallbacksAndMessages(null);
         KMAccess.orb(null, null);
         if (rec != null) rec.destroy();
+        silence();
         if (tts != null) tts.shutdown();
         super.onDestroy();
     }

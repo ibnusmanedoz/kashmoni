@@ -153,6 +153,7 @@ export const native = {
   voiceStart(onEvent) { voiceHandler = onEvent; try { bridge().voiceStart(); } catch (e) { onEvent({ type: "error", text: "unavailable" }); } },
   voiceStop() { try { bridge().voiceStop(); } catch { /* ignore */ } },
   say(t) { bridge().say(String(t)); },
+  sayClip(t, a) { bridge().sayClip(String(t), String(a)); },
   sayDone() { bridge().sayDone(); },
   phone(args) { return String(bridge().phone(JSON.stringify(args))); },
   speak(text) { try { bridge().speak(String(text)); } catch { /* ignore */ } },

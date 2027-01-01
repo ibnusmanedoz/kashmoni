@@ -2001,6 +2001,9 @@ ${lines.join("\n").slice(0, 6e4)}`;
     say(t) {
       bridge().say(String(t));
     },
+    sayClip(t, a) {
+      bridge().sayClip(String(t), String(a));
+    },
     sayDone() {
       bridge().sayDone();
     },
@@ -2309,6 +2312,13 @@ ${lines.join("\n").slice(0, 6e4)}`;
     if (always && !readOnly) await ask(`Allow **${name}**?
 
 \`${clip(JSON.stringify(args), 400)}\``, true);
+    if (["click", "type_text", "press_key", "select_option", "run_js"].includes(name)) {
+      const pay = await evalRaw(`/checkout|payment|paypal|paystack|flutterwave|stripe/i.test(location.href) || !!document.querySelector('input[autocomplete^="cc-"],input[name*="cardnumber" i],input[name*="cvv" i]')`);
+      const label = name === "click" ? (await inPage2(pageDescribe, [String(args.element)])).text : "";
+      if (String(pay) === "true" || /\b(pay|buy now|purchase|checkout|place order|transfer|withdraw|subscribe|donate)\b/i.test(label)) {
+        return "Blocked: Kash Moni cannot make payments. The user must do this part.";
+      }
+    }
     const host2 = async () => {
       try {
         return new URL((await state()).url).host;
@@ -2484,6 +2494,7 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     voiceInput: () => native.voiceInput(),
     speak: (t) => native.speak(t),
     say: (t) => native.say(t),
+    sayClip: (t, a) => native.sayClip(t, a),
     sayDone: () => native.sayDone(),
     stopSpeaking: () => native.stopSpeaking(),
     // background wake word (foreground service): (on, word) -> true when it is listening
@@ -3961,6 +3972,18 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
   }
   var spokenAt = 0;
   var spokenLen = 0;
+  var sayChain = Promise.resolve();
+  function sayPart(part) {
+    const seq2 = speechSeq, voice = settings.readerVoice || DEFAULTS.readerVoice;
+    const clip2 = voice !== "system" && settings.helperUrl && settings.helperToken ? helperCall("tts", { text: part, voice }).catch(() => null) : null;
+    sayChain = sayChain.then(async () => {
+      const r = await clip2;
+      if (seq2 !== speechSeq) return;
+      if (r && r.ok && r.audio) PLATFORM.sayClip(part, r.audio);
+      else PLATFORM.say(part);
+    }).catch(() => {
+    });
+  }
   function sayMore(text, end) {
     const t = String(text || "");
     if (t.length < spokenLen) spokenAt = 0;
@@ -3968,7 +3991,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
     const rest = t.slice(spokenAt);
     const cut2 = end ? rest.length : Math.max(0, ...[...rest.matchAll(/[.!?\n](?=\s)/g)].map((m) => m.index + 1));
     const part = plainForSpeech(rest.slice(0, cut2));
-    if (part) PLATFORM.say(part);
+    if (part) sayPart(part);
     spokenAt += cut2;
     if (end) spokenAt = spokenLen = 0;
   }
@@ -4047,7 +4070,7 @@ This chat is long (~${Math.round(size / 4 / 1e3)}k tokens). Every task here re-s
         voiceTurn = false;
         const m = c.messages[c.messages.length - 1];
         sayMore(m && m.role === "assistant" ? m.content : "", true);
-        PLATFORM.sayDone();
+        sayChain = sayChain.then(() => PLATFORM.sayDone());
       } else if ((settings.speakReplies || voiceTurn) && current === c.id) {
         voiceTurn = false;
         const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);

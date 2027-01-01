@@ -12,6 +12,21 @@ Version / live: rolling APK on the `latest` release of ibnusmanedoz/kashmoni; CI
 Last shipped: build-98 (2027-01-01 07:18Z, run 98 green, APK 80.8 MB: voice orb overlay + phone `scroll`). Before: build-97 (2027-01-01, wake word starts a new chat; run 97 green). Pending: build-98 (voice orb + scroll, uncommitted at time of writing); build-94 (2027-01-01, wake diagnostics); build-95 (mic handed back while sound plays / app open / on a call); build-96 (2027-01-01, released: tag build-96, run 96 green, APK 80.8 MB; Claude's hands-free v2 patch: silent Vosk wake word, spoken replies, phone control + notifications - see below). build-92 (2027-01-01, sound-alike matcher); build-93 (wake diagnostics in the notification + PC Hands-free block). Earlier: build-91 - background wake word (WakeService). Earlier: build-90 video attachments (ext 1.5.11), build-87 Android helper Test fix, build-77 rollback of the 2026-12-29 agent features. Helper python 1.8.0.
 
 Recent changes (newest first)
+- **2027-01-01 (8): Edge voice in hands-free replies + no approval prompts (build-99, ready to push).** Two
+  user patches applied: (1) `kashmoni-edge-voice.patch` (`git apply --exclude='*WakeService.java'`):
+  `Bridge.sayClip(text, b64)` -> `WakeService.say(text, clip)` queue of pairs, clip = base64 MP3 from the
+  helper `tts` action -> `cache/km-say.mp3` via `MediaPlayer`, phone TTS fallback; `finished()`/`silence()`;
+  JS `sayPart`/`sayChain` (sidepanel.js, make_app_js.py, web/native.js, PLATFORM.sayClip) fetch clips in
+  parallel and send `sayDone` when the chain ends. WakeService hunks (conflicted, applied by hand): queue,
+  `silence()`, `finished()`, `interrupt()` clears queue, `say(String,String)`, "note" handling. (2)
+  `kashmoni-no-prompts.patch` (`--exclude='*app.bundle.js'`): KMAccess Allow dialog removed; instead a refusal
+  ("Blocked: ...cannot make payments") for any action in a `MONEY_APP` package, `PAY` labels, `NEXT`
+  confirm on a `CHECKOUT` screen, USSD text; same payment guard in `web/tools-android.js` phone tools
+  (click/type_text/press_key/select_option/run_js). Third patch `kashmoni-wake-fix.patch` does NOT apply
+  (WakeService context changed) - not applied, user to confirm. Checks: build-web.sh OK (web/app.js +
+  app.bundle.js rebuilt), node --check OK, py_compile OK, tests/smoke.js passed. CODEMAP updated. NOT
+  device-tested. Known: `MONEY_APP` also blocks `read` in banking/Play Store apps; Delete/Uninstall taps no
+  longer prompt; orb overlay still full-width 190dp.
 - **2027-01-01 (7): voice orb + phone `scroll` (build-98, released 07:18Z).** User added animation and
   scrolling himself and supplied `kashmoni-orb-scroll.patch`; applied with `git apply --3way`
   (index had it staged): new `KMOrb.java`, `KMAccess.orb()/level()` + action `scroll`

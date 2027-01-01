@@ -25,6 +25,7 @@ const PLATFORM = {
   voiceInput: () => native.voiceInput(),
   speak: (t) => native.speak(t),
   say: (t) => native.say(t),
+  sayClip: (t, a) => native.sayClip(t, a),
   sayDone: () => native.sayDone(),
   stopSpeaking: () => native.stopSpeaking(),
   // background wake word (foreground service): (on, word) -> true when it is listening
@@ -1306,7 +1307,18 @@ function stopRun(chatId) {
 
 // One chat's task. Several can run at once: each has its own AbortController, its own
 // streamed draft and its own typing bubble (RUNS). Only the chat on screen is painted.
-let spokenAt = 0, spokenLen = 0;
+let spokenAt = 0, spokenLen = 0, sayChain = Promise.resolve();
+// clips are fetched in parallel but handed to the phone in order; phone voice is the fallback
+function sayPart(part) {
+  const seq = speechSeq, voice = settings.readerVoice || DEFAULTS.readerVoice;
+  const clip = voice !== "system" && settings.helperUrl && settings.helperToken
+    ? helperCall("tts", { text: part, voice }).catch(() => null) : null;
+  sayChain = sayChain.then(async () => {
+    const r = await clip;
+    if (seq !== speechSeq) return;
+    if (r && r.ok && r.audio) PLATFORM.sayClip(part, r.audio); else PLATFORM.say(part);
+  }).catch(() => {});
+}
 // hands-free: speak each finished sentence while the reply is still streaming
 function sayMore(text, end) {
   const t = String(text || "");
@@ -1315,7 +1327,7 @@ function sayMore(text, end) {
   const rest = t.slice(spokenAt);
   const cut = end ? rest.length : Math.max(0, ...[...rest.matchAll(/[.!?\n](?=\s)/g)].map((m) => m.index + 1));
   const part = plainForSpeech(rest.slice(0, cut));
-  if (part) PLATFORM.say(part);
+  if (part) sayPart(part);
   spokenAt += cut;
   if (end) spokenAt = spokenLen = 0;
 }
@@ -1367,7 +1379,7 @@ async function runChat(c) {
       voiceTurn = false;
       const m = c.messages[c.messages.length - 1];
       sayMore(m && m.role === "assistant" ? m.content : "", true);
-      PLATFORM.sayDone();
+      sayChain = sayChain.then(() => PLATFORM.sayDone());
     } else if ((settings.speakReplies || voiceTurn) && current === c.id) {
       voiceTurn = false;
       const last = [...c.messages].reverse().find((m) => m.role === "assistant" && m.content && !m.tool_calls);
