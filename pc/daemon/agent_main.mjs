@@ -1,0 +1,302 @@
+// Kash Moni AI - local agent daemon (voice / hands-free host around the shared agent brain).
+// Runs on 127.0.0.1:8791. Its only client is the voice sidecar (pc/voice/km_voice.py).
+//
+//   POST /turn    {text}  -> NDJSON stream of events:
+//                            {"t":"status","text":...}   what the agent is doing
+//                            {"t":"say","text":...}      a speakable sentence of the reply
+//                            {"t":"done","text":...,"ms":...}
+//                            {"t":"error","error":...}
+//   GET  /health          -> {ok, busy, pid}
+//   POST /reset           -> forget the voice conversation
+//
+// Shared brain: ../extension/js/agent.js + tools.js (the same files the extension and phone app use).
+// Config: ~/.kashmoni/agent/config.json (0600) written by km_agent_import.mjs from the extension's
+// settings (OpenRouter key, helper token, memories), token: ~/.kashmoni/agent/token.
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { execFile } from "node:child_process";
+import { runAgent, fixDangling } from "../extension/js/agent.js";
+import { runTool, BROWSER_TOOLS, WEB_TOOLS, WORKSPACE_TOOLS } from "../extension/js/tools.js";
+
+const VERSION = "0.1.0";
+const DIR = process.env.KM_AGENT_DIR || path.join(os.homedir(), ".kashmoni", "agent");
+const CFG_PATH = path.join(DIR, "config.json");
+const CFG = JSON.parse(fs.readFileSync(CFG_PATH, "utf8"));
+const settings = (CFG.settings = CFG.settings || {});
+settings.taskWarn = 0;                                  // no "this task is getting expensive" prompts by voice
+// Voice sessions always ask out loud before risky shell/workspace actions ("risky"),
+// whatever the side panel setting says; set "confirmMode" in config.json to override
+// ("never" = no asking, "always" = ask for every tool call).
+settings.confirmMode = CFG.confirmMode || "risky";
+const PORT = Number(CFG.port) || 8791;
+const VOICE = String(CFG.voiceUrl || "http://127.0.0.1:8790").replace(/\/$/, "");
+const MODEL = CFG.model || "auto";
+const TOKEN = fs.readFileSync(path.join(DIR, "token"), "utf8").trim();
+const chatPath = path.join(DIR, "chats", "voice.json");
+
+function saveConfig() {
+  try { fs.writeFileSync(CFG_PATH, JSON.stringify(CFG, null, 1), { mode: 0o600 }); } catch (e) { log("config save failed: " + e.message); }
+}
+function log(...a) { console.log(new Date().toISOString(), ...a); }
+
+// ------------------------------------------------------------------ chat (one persistent voice conversation)
+function loadChat() {
+  try {
+    const c = JSON.parse(fs.readFileSync(chatPath, "utf8"));
+    if (c && Array.isArray(c.messages)) return c;
+  } catch { /* first run */ }
+  return { id: "voice", title: "Voice", created: Date.now(), updated: Date.now(), messages: [] };
+}
+let chat = loadChat();
+function saveChat() {
+  chat.updated = Date.now();
+  try { fs.mkdirSync(path.dirname(chatPath), { recursive: true }); fs.writeFileSync(chatPath, JSON.stringify(chat)); }
+  catch (e) { log("chat save failed: " + e.message); }
+}
+
+// ------------------------------------------------------------------ workspace helper status
+let helperAt = 0, helperOk = false;
+async function checkHelper() {
+  if (Date.now() - helperAt < 60000) return helperOk;
+  helperAt = Date.now(); helperOk = false;
+  try {
+    const r = await fetch(String(settings.helperUrl || "").replace(/\/$/, "") + "/info", {
+      method: "POST", headers: { "X-KashMoni-Token": settings.helperToken || "", "Content-Type": "application/json" },
+      body: "{}", signal: AbortSignal.timeout(2500),
+    });
+    const j = await r.json();
+    helperOk = !!j.ok;
+  } catch { helperOk = false; }
+  return helperOk;
+}
+
+// ------------------------------------------------------------------ speech text
+// Markdown -> something a TTS voice can read naturally.
+function toSpeech(md) {
+  let t = String(md || "");
+  t = t.replace(/```[\s\S]*?```/g, " (code, shown on screen) ");
+  t = t.replace(/`([^`]*)`/g, "$1");
+  t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  t = t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  t = t.replace(/(\*\*|__)(.+?)\1/g, "$2");
+  t = t.replace(/(^|\W)[*_]([^*_\n]+)[*_](?=\W|$)/g, "$1$2");
+  t = t.replace(/^#{1,6}\s*/gm, "");
+  t = t.replace(/^\s*[-*+]\s+/gm, "");
+  t = t.replace(/^\s*\d+[.)]\s+/gm, "");
+  t = t.replace(/\|/g, ", ").replace(/^\s*[-: ,]+\s*$/gm, "");
+  t = t.replace(/https?:\/\/\S+/g, "link");
+  t = t.replace(/\s+/g, " ").trim();
+  return t;
+}
+
+// ------------------------------------------------------------------ user confirmation (voice, then a desktop dialog)
+function voiceToken() {
+  for (const p of [path.join(os.homedir(), ".kashmoni", "voice", "token"), process.env.KM_VOICE_TOKEN_FILE]) {
+    try { if (p) { const t = fs.readFileSync(p, "utf8").trim(); if (t) return t; } } catch { /* next */ }
+  }
+  return "";
+}
+async function askUser(question) {
+  const plain = toSpeech(question);
+  // 1. the voice sidecar speaks the question and listens for yes/no
+  try {
+    const r = await fetch(VOICE + "/confirm", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-KM-Token": voiceToken() },
+      body: JSON.stringify({ question: plain }), signal: AbortSignal.timeout(90000),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      if (typeof j.answer === "boolean") return j.answer;
+      return false;                                     // sidecar heard no clear yes/no -> refuse
+    }
+  } catch { /* sidecar down */ }
+  // 2. optional desktop dialog (zenity auto-dismissed itself with "Yes" on Zorin here, so it is off by default)
+  if (process.env.KM_CONFIRM_ZENITY === "1" && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
+    const ok = await new Promise((resolve) => {
+      execFile("zenity", ["--question", "--title=Kash Moni AI", "--ok-label=Yes", "--cancel-label=No", "--width=360", "--text=" + question.slice(0, 600)], { timeout: 120000 }, (err) => resolve(!err));
+    }).catch(() => false);
+    if (ok) return true;
+  }
+  return false;                                         // nobody to ask -> refuse (safe)
+}
+
+// ------------------------------------------------------------------ local tools (memories etc.)
+let extChats = null;
+function loadExtChats() {
+  if (extChats) return extChats;
+  try { extChats = JSON.parse(fs.readFileSync(path.join(DIR, "extension-chats.json"), "utf8")) || {}; } catch { extChats = {}; }
+  return extChats;
+}
+async function localTool(name, args) {
+  args = args || {};
+  if (name === "create_3d_model") return "Error: 3D models can't be shown in a voice session. Tell the user to ask for it in the Kash Moni side panel.";
+  settings.memories = settings.memories || [];
+  if (name === "remember") {
+    const t = String(args.text || "").trim().slice(0, 500);
+    if (!t) throw new Error("Nothing to remember.");
+    if (settings.memories.some((m) => m.text.toLowerCase() === t.toLowerCase())) return "Already in memory.";
+    const id = "m" + (Math.max(0, ...settings.memories.map((m) => parseInt(String(m.id).slice(1), 10) || 0)) + 1);
+    settings.memories.push({ id, text: t, created: Date.now() });
+    saveConfig();
+    return `Saved to memory as ${id}.`;
+  }
+  if (name === "forget") {
+    const n = settings.memories.length;
+    settings.memories = settings.memories.filter((m) => m.id !== String(args.id));
+    saveConfig();
+    return n === settings.memories.length ? `No memory with id ${args.id}.` : `Forgot ${args.id}.`;
+  }
+  if (name === "search_chats") {
+    const terms = String(args.query || "").toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+    if (!terms.length) return "Give a more specific search.";
+    const hits = [];
+    for (const c of Object.values(loadExtChats())) {
+      if (!c || c.id === chat.id || !Array.isArray(c.messages)) continue;
+      const texts = c.messages.filter((m) => (m.role === "user" && !m.auto) || (m.role === "assistant" && typeof m.content === "string"))
+        .map((m) => (m.role === "user" ? "User: " : "AI: ") + (typeof m.content === "string" ? m.content : ""));
+      const all = (c.title || "") + "\n" + texts.join("\n");
+      const low = all.toLowerCase();
+      const score = terms.reduce((n, t) => n + (low.split(t).length - 1), 0);
+      if (!score) continue;
+      const at = Math.max(0, low.indexOf(terms.find((t) => low.includes(t))) - 120);
+      hits.push({ score, text: `"${c.title}" (${new Date(c.updated || 0).toLocaleDateString()}): …${all.slice(at, at + 400).replace(/\s+/g, " ")}…` });
+    }
+    hits.sort((a, b) => b.score - a.score);
+    return hits.length ? hits.slice(0, 6).map((h) => "- " + h.text).join("\n") : "No past chats matched.";
+  }
+  if (name === "recall_memories") {
+    const q = String(args.query || "all").trim().toLowerCase();
+    const mems = settings.memories || [];
+    if (!mems.length) return "Nothing saved in memory yet.";
+    const terms = q === "all" ? [] : q.split(/[^a-z0-9.+#_]+/).filter((w) => w.length > 2);
+    const hits = terms.length ? mems.filter((m) => terms.some((t) => String(m.text).toLowerCase().includes(t))) : mems;
+    const list = (hits.length ? hits : mems).slice(-25)
+      .map((m) => `- [${m.id}${m.created ? ", " + new Date(m.created).toISOString().slice(0, 10) : ""}] ${m.text}`).join("\n");
+    return (hits.length ? "" : `No memory matched "${q}", so here are the newest ones.\n`) + list;
+  }
+  throw new Error("unknown memory tool");
+}
+
+// ------------------------------------------------------------------ platform
+const BROWSER_NAMES = new Set(BROWSER_TOOLS.map((t) => t.function.name));
+async function daemonRunTool(name, args, ctx) {
+  if (BROWSER_NAMES.has(name)) return { error: "Browser tools are not available in voice sessions. Use web_search / fetch_url or the workspace tools instead." };
+  if (name === "generate_image" || name === "create_3d_model") return { error: "Image and 3D generation are not available in voice sessions; ask the user to use the Kash Moni side panel." };
+  // the helper ports / http stub: tools.js calls ctx.http || fetch
+  return runTool(name, args, ctx);
+}
+const PLATFORM = {
+  name: "daemon",
+  intro: "You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would.",
+  noBrowser: true,
+  workspaceWhere: "on the user's computer (served by kashmoni_helper.py)",
+  toolList: (ok) => [...WEB_TOOLS, ...(ok ? WORKSPACE_TOOLS : [])],
+  runTool: daemonRunTool,
+  http: (url, opts) => fetch(url, opts),
+};
+
+// ------------------------------------------------------------------ one turn
+let busy = false;
+async function turn(text, emit) {
+  chat.messages.push({ role: "user", content: text });
+  const ac = new AbortController();
+  const st = { draft: null, raw: "", spokenAt: 0 };
+  const sayMore = (raw, end) => {
+    if (raw.length < st.spokenAt) st.spokenAt = 0;
+    const rest = raw.slice(st.spokenAt);
+    let cut = 0;
+    if (end) cut = rest.length;
+    else {
+      for (const m of rest.matchAll(/[.!?…](?=\s)|\n+/g)) cut = m.index + m[0].length;
+      if (rest.length - cut < 40) cut = 0;             // too little left to be worth a separate utterance
+    }
+    if (!cut) return;
+    st.spokenAt += cut;
+    const part = toSpeech(rest.slice(0, cut));
+    if (part) emit({ t: "say", text: part });
+  };
+  const hooks = {
+    onStatus: (s) => emit({ t: "status", text: String(s) }),
+    onUpdate: () => {},
+    onStream: (acc) => {
+      if (!acc || acc.error || !acc.content) return;
+      if (acc !== st.draft) { st.draft = acc; st.spokenAt = 0; }
+      st.raw = acc.content;
+      sayMore(acc.content, false);
+    },
+    onStreamEnd: () => {},
+    confirm: (q) => askUser(q),
+    localTool: (name, args) => localTool(name, args),
+    onCost: (c, m, u) => { if (c) log("cost", Number(c).toFixed(5), m || "", u ? `${u.prompt_tokens || 0}+${u.completion_tokens || 0}tok` : ""); },
+  };
+  const ok = await checkHelper();
+  let error = "";
+  try {
+    await runAgent(chat, settings, MODEL, ok, ac.signal, hooks, PLATFORM);
+  } catch (e) {
+    error = e && e.message ? e.message : String(e);
+  }
+  fixDangling(chat);
+  const last = [...chat.messages].reverse().find((m) => m.role === "assistant");
+  const finalText = last && typeof last.content === "string" ? last.content : "";
+  if (error) {
+    chat.messages.pop();                                // drop the user message of a failed turn
+    if (/401|invalid.*key|No auth/i.test(error)) error = "The OpenRouter key was refused. Check the key in the Kash Moni settings and run the import again.";
+    log("turn failed:", error);
+  } else {
+    if (finalText !== st.raw) st.spokenAt = 0;         // reply came without streaming: speak it now
+    sayMore(finalText, true);
+  }
+  saveChat();
+  return { error, finalText };
+}
+
+// ------------------------------------------------------------------ http server
+function json(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
+function readBody(req, max = 1 << 20) {
+  return new Promise((resolve) => {
+    let n = 0; const parts = [];
+    req.on("data", (c) => { n += c.length; if (n <= max) parts.push(c); });
+    req.on("end", () => resolve(Buffer.concat(parts).toString("utf8")));
+    req.on("error", () => resolve(""));
+  });
+}
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, "http://127.0.0.1");
+  if (req.headers["x-km-agent-token"] !== TOKEN) return json(res, 401, { error: "unauthorized" });
+  if (req.method === "GET" && u.pathname === "/health") return json(res, 200, { ok: true, busy, pid: process.pid, version: VERSION });
+  if (req.method === "POST" && u.pathname === "/reset") {
+    if (busy) return json(res, 409, { error: "busy" });
+    chat = { id: "voice", title: "Voice", created: Date.now(), updated: Date.now(), messages: [] };
+    saveChat();
+    return json(res, 200, { ok: true });
+  }
+  if (req.method === "POST" && u.pathname === "/turn") {
+    let body = {};
+    try { body = JSON.parse((await readBody(req)) || "{}"); } catch { return json(res, 400, { error: "bad json" }); }
+    const text = String(body.text || "").trim();
+    if (!text) return json(res, 400, { error: "empty text" });
+    if (busy) return json(res, 409, { error: "busy" });
+    busy = true;
+    const t0 = Date.now();
+    res.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" });
+    const emit = (ev) => { try { res.write(JSON.stringify(ev) + "\n"); } catch { /* client gone */ } };
+    try {
+      log("turn:", text.slice(0, 160));
+      const r = await turn(text, emit);
+      emit({ t: "done", text: r.error ? "" : r.finalText, error: r.error || undefined, ms: Date.now() - t0 });
+    } catch (e) {
+      log("turn crashed:", e && e.stack || e);
+      emit({ t: "error", error: "The agent crashed: " + (e && e.message || e) });
+    }
+    busy = false;
+    try { res.end(); } catch { /* ignore */ }
+    return;
+  }
+  json(res, 404, { error: "not found" });
+});
+server.listen(PORT, "127.0.0.1", () => log(`kashmoni agent daemon ${VERSION} listening on 127.0.0.1:${PORT} (model ${MODEL})`));
+server.on("error", (e) => { log("server error:", e.message); process.exit(1); });
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { saveChat(); log("stopping"); process.exit(0); });

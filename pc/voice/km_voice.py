@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""Kash Moni voice service - local ears and mouth for the PC assistant.
+
+The service owns the microphone and the speaker.  It waits for the wake word
+(openWakeWord, "hey jarvis" out of the box), records the request with simple
+energy end-pointing, transcribes it locally with faster-whisper and POSTs the
+text to the agent daemon (pc/daemon, 127.0.0.1:8791).  Speech output is Piper
+(local, ~0.06 RTF on this CPU) played through paplay.
+
+HTTP (127.0.0.1:<port>, header X-KM-Token or ?token=):
+  GET  /status                     state + config summary
+  POST /say      {text, wait}      speak text (wait=1 blocks until played)
+  POST /listen   {max_s, ...}      record one utterance and transcribe it
+  POST /confirm  {question}        speak a question, listen, return yes/no
+  POST /wake                       trigger a turn without the wake word (hotkey)
+  GET  /events?since=N             recent events (wake, transcript, ...)
+
+Config: ~/.kashmoni/voice/config.json (created on first run).
+"""
+import json
+import os
+import re
+import secrets
+import select
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib import error as urlerror
+from urllib import request as urlrequest
+
+import numpy as np
+
+SR = 16000
+FRAME = 1280  # 80 ms at 16 kHz - the openWakeWord frame size
+STATE = Path.home() / ".kashmoni" / "voice"
+CONFIG_PATH = STATE / "config.json"
+TOKEN_PATH = STATE / "token"
+DAEMON_TOKEN = Path.home() / ".kashmoni" / "agent" / "token"
+VOICE_ROOT = Path.home() / ".local/share/kashmoni-voice"
+
+DEFAULTS = {
+    "port": 8790,
+    "wake_models": ["hey_jarvis_v0.1"],
+    "wake_threshold": 0.5,
+    "awake_seconds": 8,          # after the hotkey, no wake word needed for a moment
+    "whisper_model": "base.en",
+    "whisper_dir": str(VOICE_ROOT / "models"),
+    "voice_model": str(VOICE_ROOT / "voices" / "en_GB-alan-medium.onnx"),
+    "vad_min_rms": 520,
+    "vad_factor": 2.0,
+    "silence_s": 0.8,
+    "max_s": 15,
+    "wait_start_s": 5.0,
+    "daemon_url": "http://127.0.0.1:8791/turn",
+    "mic": "",
+    "say_clip_ms": 250,
+}
+
+YES = r"\b(yes|yeah|yep|yup|ya|go ahead|go for it|do it|please do|proceed|confirm|confirmed|approved?|ok|okay|sure|alright|affirmative|carry on|continue)\b"
+NO = r"\b(no|nope|nah|don'?t|do not|stop|cancel|abort|never|nevermind|never mind|negative|wait|hold on|not now|deny|denied)\b"
+
+
+def _now():
+    return time.strftime("%H:%M:%S")
+
+
+def log(*a):
+    print(_now(), *a, flush=True)
+
+
+def load_config():
+    STATE.mkdir(parents=True, exist_ok=True)
+    cfg = dict(DEFAULTS)
+    if CONFIG_PATH.exists():
+        try:
+            cfg.update(json.loads(CONFIG_PATH.read_text()))
+        except Exception as e:
+            log("bad config, using defaults:", e)
+    else:
+        CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
+        os.chmod(CONFIG_PATH, 0o600)
+    if not TOKEN_PATH.exists():
+        TOKEN_PATH.write_text(secrets.token_hex(24) + "\n")
+        os.chmod(TOKEN_PATH, 0o600)
+    return cfg
+
+
+def speakable(text):
+    """Strip things a voice should not read out loud (markdown, code, urls)."""
+    t = str(text or "")
+    t = re.sub(r"```.*?```", " ", t, flags=re.S)
+    t = re.sub(r"`([^`]*)`", r"\1", t)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"https?://\S+", " ", t)
+    t = re.sub(r"[*_#>|]+", " ", t)
+    t = re.sub(r"^\s*[-•]\s*", "", t, flags=re.M)
+    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r"\n+", ". ", t)
+    t = re.sub(r"\.\s*\.", ".", t)
+    t = t.strip(" .")
+    return t[:6000]
+
+
+def chime(sr=22050):
+    """Two short notes as raw s16le bytes: the 'I am listening' cue."""
+    out = b""
+    for freq, ms in ((740, 90), (1110, 110)):
+        n = int(sr * ms / 1000)
+        t = np.arange(n) / sr
+        tone = 0.22 * np.sin(2 * np.pi * freq * t)
+        fade = np.minimum(1.0, np.minimum(t, t[::-1]) * sr / 220)
+        out += (tone * fade * 32767).astype(np.int16).tobytes()
+    return out
+
+
+# --------------------------------------------------------------------- events
+class Events:
+    def __init__(self, keep=200):
+        self.items = deque(maxlen=keep)
+        self.n = 0
+        self.lock = threading.Lock()
+
+    def push(self, kind, **kw):
+        with self.lock:
+            self.n += 1
+            kw.update(n=self.n, t=_now(), type=kind)
+            self.items.append(kw)
+            return self.n
+
+    def since(self, n):
+        with self.lock:
+            return [e for e in self.items if e["n"] > n]
+
+
+# -------------------------------------------------------------------- speaker
+class Speaker:
+    """Serialised Piper synthesis + paplay playback."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.voice = None
+        self.rate = 22050
+        self.q = []
+        self.cv = threading.Condition()
+        self.speaking = False
+        self.quiet_until = 0.0
+        self.load_error = None
+        threading.Thread(target=self._loader, daemon=True).start()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def _loader(self):
+        try:
+            from piper_tts import PiperVoice
+            self.voice = PiperVoice.load(self.cfg["voice_model"])
+            self.rate = self.voice.config.sample_rate
+            log("piper voice ready:", Path(self.cfg["voice_model"]).name, self.rate, "Hz")
+        except Exception as e:  # noqa: BLE001
+            self.load_error = str(e)
+            log("piper load failed:", e)
+
+    def say(self, text, wait=False, chime_first=False):
+        job = {"text": text, "done": threading.Event(), "secs": 0.0, "error": None, "chime": chime_first}
+        with self.cv:
+            self.q.append(job)
+            self.cv.notify()
+        if wait:
+            job["done"].wait(180)
+            return job
+        return job
+
+    def ding(self, wait=True):
+        job = {"text": "", "done": threading.Event(), "secs": 0.0, "error": None, "chime": True}
+        with self.cv:
+            self.q.append(job)
+            self.cv.notify()
+        if wait:
+            job["done"].wait(5)
+        return job
+
+    def _play_raw(self, data, rate):
+        p = subprocess.Popen(
+            ["paplay", "--raw", "--format=s16le", f"--rate={rate}", "--channels=1",
+             "--client-name=kashmoni-voice"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            p.stdin.write(data)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        p.wait()
+
+    def _worker(self):
+        while True:
+            with self.cv:
+                while not self.q:
+                    self.cv.wait()
+                job = self.q.pop(0)
+            self.speaking = True
+            t0 = time.time()
+            try:
+                if job["chime"]:
+                    self._play_raw(chime(), 22050)
+                if job["text"]:
+                    clean = speakable(job["text"])
+                    if clean:
+                        if self.voice is None:
+                            deadline = time.time() + 20
+                            while self.voice is None and time.time() < deadline and not self.load_error:
+                                time.sleep(0.2)
+                        if self.voice is None:
+                            raise RuntimeError(self.load_error or "piper voice not loaded")
+                        p = subprocess.Popen(
+                            ["paplay", "--raw", "--format=s16le", f"--rate={self.rate}", "--channels=1",
+                             "--client-name=kashmoni-voice"],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                        nbytes = 0
+                        try:
+                            for chunk in self.voice.synthesize(clean):
+                                p.stdin.write(chunk.audio_int16_bytes)
+                                nbytes += len(chunk.audio_int16_bytes)
+                        except BrokenPipeError:
+                            pass
+                        finally:
+                            try:
+                                p.stdin.close()
+                            except Exception:  # noqa: BLE001
+                                pass
+                        p.wait()
+                        job["secs"] = nbytes / 2 / self.rate
+                job["secs"] = job["secs"] or (time.time() - t0)
+            except Exception as e:  # noqa: BLE001
+                job["error"] = str(e)
+                log("say failed:", e)
+            finally:
+                self.speaking = False
+                # keep the mic muted a little after playback (room echo tails)
+                self.quiet_until = time.time() + float(self.cfg.get("say_clip_ms", 250)) / 1000.0
+                job["done"].set()
+
+
+# ------------------------------------------------------------------------ mic
+class Mic:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.proc = None
+
+    def open(self):
+        cmd = ["parec", "--raw", "--format=s16le", f"--rate={SR}", "--channels=1", "--latency-msec=40"]
+        if self.cfg.get("mic"):
+            cmd += ["--device", self.cfg["mic"]]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+
+    def read_frame(self):
+        """One 80 ms frame as int16, or None if the stream died."""
+        if self.proc is None:
+            self.open()
+        need = FRAME * 2
+        buf = b""
+        while len(buf) < need:
+            chunk = self.proc.stdout.read(need - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return np.frombuffer(buf, dtype=np.int16)
+
+    def close(self):
+        if self.proc:
+            try:
+                self.proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            self.proc = None
+
+
+# ----------------------------------------------------------------------- main
+class Req:
+    def __init__(self, kind, **kw):
+        self.kind = kind
+        self.kw = kw
+        self.ev = threading.Event()
+        self.result = None
+
+
+class VoiceService:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.token = TOKEN_PATH.read_text().strip()
+        self.events = Events()
+        self.speaker = Speaker(cfg)
+        self.mic = Mic(cfg)
+        self.requests = deque()
+        self.lock = threading.Lock()
+        self.state = "starting"
+        self.awake_until = 0.0
+        self.floor = 260.0
+        self.wake_score = 0.0
+        self.wake_best = 0.0
+        self.wake_best_at = 0.0
+        self.stop = threading.Event()
+        self.whisper = None
+        self.whisper_ready = threading.Event()
+        self.whisper_error = None
+        self.oww = None
+        threading.Thread(target=self._load_whisper, daemon=True).start()
+        threading.Thread(target=self._load_wake, daemon=True).start()
+
+    # ---- models
+    def _load_whisper(self):
+        try:
+            from faster_whisper import WhisperModel
+            t0 = time.time()
+            self.whisper = WhisperModel(self.cfg["whisper_model"], device="cpu", compute_type="int8",
+                                        download_root=self.cfg["whisper_dir"])
+            self.whisper_ready.set()
+            log(f"whisper {self.cfg['whisper_model']} ready in {time.time() - t0:.1f}s")
+        except Exception as e:  # noqa: BLE001
+            self.whisper_error = str(e)
+            log("whisper load failed:", e)
+
+    def _load_wake(self):
+        try:
+            import openwakeword
+            from openwakeword.model import Model
+            # openwakeword 0.4 wants .onnx paths, not short names like "hey_jarvis_v0.1"
+            paths = []
+            for name in self.cfg["wake_models"]:
+                name = str(name)
+                if name.endswith(".onnx"):
+                    paths.append(str(Path(name).expanduser()))
+                    continue
+                cand = Path(openwakeword.__file__).parent / "resources" / "models" / f"{name}.onnx"
+                if cand.exists():
+                    paths.append(str(cand))
+                else:
+                    log("wake model not found:", name)
+            if not paths:
+                return
+            self.oww = Model(wakeword_model_paths=paths)
+            log("wake models:", ", ".join(Path(p).name for p in paths))
+        except Exception as e:  # noqa: BLE001
+            log("wake model load failed:", e)
+
+    def set_state(self, s):
+        self.state = s
+        log("state ->", s)
+
+    def push(self, kind, **kw):
+        self.events.push(kind, **kw)
+
+    # ---- recording
+    def drain_mic(self, settle_s=0.4):
+        """Discard audio already sitting in the mic pipe (our own speech echo)."""
+        end = time.time() + max(0.0, settle_s)
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                break
+            p = self.mic.proc
+            if p is not None and p.stdout:
+                try:
+                    r, _, _ = select.select([p.stdout], [], [], min(left, 0.05))
+                    if r:
+                        fd = p.stdout.fileno()
+                        try:
+                            if not os.read(fd, 8192):
+                                break
+                        except BlockingIOError:
+                            pass
+                except Exception:  # noqa: BLE001
+                    break
+            else:
+                time.sleep(min(left, 0.05))
+
+    def record(self, first=None, max_s=None, silence_s=None, wait_start_s=None, min_speech_s=0.25):
+        max_s = max_s or self.cfg["max_s"]
+        silence_s = silence_s or self.cfg["silence_s"]
+        wait_start_s = wait_start_s or self.cfg["wait_start_s"]
+        f = first
+        prev = deque(maxlen=4)
+        frames = []
+        started = False
+        silent = 0.0
+        thr = 0.0
+        t0 = time.time()
+        while True:
+            if f is None:
+                f = self.mic.read_frame()
+                if f is None:
+                    break
+            rms = float(np.sqrt(np.mean(f.astype(np.float32) ** 2)))
+            now = time.time()
+            if not started:
+                thr = max(float(self.cfg["vad_min_rms"]), self.floor * float(self.cfg["vad_factor"]))
+                if rms > thr:
+                    started = True
+                    frames = list(prev)
+                    frames.append(f)
+                    silent = 0.0
+                    prev.clear()
+                else:
+                    self.floor = max(80.0, min(1500.0, 0.97 * self.floor + 0.03 * rms))
+                    prev.append(f)
+                    if now - t0 > wait_start_s:
+                        return np.zeros(0, dtype=np.int16)
+            else:
+                frames.append(f)
+                silent = silent + FRAME / SR if rms < thr else 0.0
+                dur = len(frames) * FRAME / SR
+                if silent >= silence_s or dur >= max_s:
+                    break
+            f = None
+        if not frames:
+            return np.zeros(0, dtype=np.int16)
+        audio = np.concatenate(frames)
+        if len(audio) / SR < min_speech_s:
+            return np.zeros(0, dtype=np.int16)
+        return audio
+
+    def transcribe(self, audio):
+        if len(audio) == 0:
+            return ""
+        if not self.whisper_ready.wait(30):
+            log("whisper not ready:", self.whisper_error or "still loading")
+            return ""
+        x = audio.astype(np.float32) / 32768.0
+        t0 = time.time()
+        segs, _info = self.whisper.transcribe(x, language="en", beam_size=1, vad_filter=False,
+                                             condition_on_previous_text=False, without_timestamps=True)
+        text = " ".join(s.text.strip() for s in segs).strip()
+        log(f"stt {len(audio) / SR:.1f}s in {time.time() - t0:.2f}s: {text!r}")
+        return text
+
+    # ---- the mic loop (single reader)
+    def _loop(self):
+        self.set_state("idle")
+        while not self.stop.is_set():
+            frame = self.mic.read_frame()
+            if frame is None:
+                log("mic stream closed, reopening")
+                self.mic.close()
+                time.sleep(1.0)
+                continue
+            busy = self.speaker.speaking or time.time() < self.speaker.quiet_until
+            req = None
+            with self.lock:
+                if self.requests and not busy:
+                    req = self.requests.popleft()
+            if req is not None:
+                self._serve(req, frame)
+                continue
+            if busy or self.oww is None:
+                continue
+            try:
+                preds = self.oww.predict(frame)
+            except Exception as e:  # noqa: BLE001
+                log("wake predict failed:", e)
+                self.oww = None
+                continue
+            score = max(preds.values()) if preds else 0.0
+            self.wake_score = float(score)
+            if score > self.wake_best:
+                self.wake_best = float(score)
+                self.wake_best_at = time.time()
+            hotkey = time.time() < self.awake_until and score < float(self.cfg["wake_threshold"])
+            if score >= float(self.cfg["wake_threshold"]) or hotkey:
+                self.awake_until = 0.0
+                try:
+                    self.oww.reset()
+                except Exception:  # noqa: BLE001
+                    pass
+                with self.lock:
+                    self.requests.appendleft(Req("wake", score=float(score), hotkey=hotkey))
+
+    def _serve(self, req, first_frame):
+        try:
+            if req.kind in ("wake", "listen"):
+                wake = req.kind == "wake"
+                if wake:
+                    self.push("wake", score=req.kw.get("score"), hotkey=req.kw.get("hotkey"))
+                    self.speaker.ding()
+                self.set_state("listening")
+                kw = {} if wake else {k: req.kw[k] for k in ("max_s", "silence_s", "wait_start_s") if k in req.kw}
+                audio = self.record(first=first_frame, **kw)
+                text = self.transcribe(audio)
+                self.push("transcript", text=text, secs=round(len(audio) / SR, 2))
+                if wake:
+                    req.result = text
+                    if text:
+                        self.set_state("thinking")
+                        threading.Thread(target=self.send_turn, args=(text,), daemon=True).start()
+                    else:
+                        self.set_state("idle")
+                else:
+                    req.result = {"text": text, "secs": round(len(audio) / SR, 2)}
+            elif req.kind == "ask":
+                wake = True
+                text = str(req.kw.get("text") or "").strip()
+                self.push("transcript", text=text, secs=0, typed=True)
+                if text:
+                    self.set_state("thinking")
+                    threading.Thread(target=self.send_turn, args=(text,), daemon=True).start()
+                req.result = ""
+            elif req.kind == "confirm":
+                q = str(req.kw["question"])
+                deadline = time.time() + float(req.kw.get("total_s", 18))
+                ans, text = None, ""
+                for attempt in range(3):
+                    if attempt and time.time() > deadline:
+                        break
+                    self.speaker.say(q if attempt == 0 else "Please answer yes or no. " + q, wait=True)
+                    self.drain_mic(0.45)
+                    self.set_state("listening")
+                    audio = self.record(max_s=req.kw.get("max_s", 8), silence_s=0.7,
+                                        wait_start_s=req.kw.get("wait_start_s", 6.0))
+                    text = self.transcribe(audio)
+                    lvl = speech_level(audio)
+                    if lvl < float(req.kw.get("min_level", 0.05)):
+                        log(f"confirm: no clear voice (level {lvl:.3f})")
+                        text = ""
+                        continue
+                    if text and looks_like_echo(text, q):
+                        log("confirm: ignored echo:", repr(text))
+                        text = ""
+                        continue
+                    c = yes_no(text)
+                    if c is not None:
+                        ans = c
+                        break
+                log(f"confirm: {q[:70]!r} heard {text!r} -> {ans}")
+                req.result = {"answer": ans, "text": text}
+                self.push("confirm", question=q, heard=text, answer=ans)
+                self.set_state("idle")
+        except Exception as e:  # noqa: BLE001
+            log("serve failed:", repr(e))
+            req.result = req.result or ("" if req.kind == "wake" else {"text": "", "error": str(e)})
+        finally:
+            req.ev.set()
+
+    def ask_mic(self, kind, timeout, **kw):
+        req = Req(kind, **kw)
+        with self.lock:
+            self.requests.append(req)
+        if not req.ev.wait(timeout):
+            return {"error": "timeout waiting for the microphone", "text": ""}
+        return req.result
+
+    def wake_now(self):
+        self.awake_until = time.time() + float(self.cfg.get("awake_seconds", 8))
+        req = Req("wake", score=1.0, hotkey=True)
+        with self.lock:
+            self.requests.appendleft(req)
+        req.ev.wait(3)
+        return {"ok": True}
+
+    # ---- to the daemon
+    def send_turn(self, text):
+        tok = ""
+        try:
+            tok = DAEMON_TOKEN.read_text().strip()
+        except Exception:  # noqa: BLE001
+            pass
+        body = json.dumps({"text": text, "source": "voice"}).encode()
+        r = urlrequest.Request(self.cfg["daemon_url"], data=body, method="POST",
+                               headers={"Content-Type": "application/json",
+                                        "X-KM-Agent-Token": tok})
+        reply, last_status, err = "", "", None
+        last_status_prev = [""]
+        try:
+            with urlrequest.urlopen(r, timeout=900) as resp:
+                for raw in resp:  # NDJSON: one event per line
+                    raw = raw.decode("utf-8", "replace").strip()
+                    if not raw:
+                        continue
+                    try:
+                        ev = json.loads(raw)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    t = ev.get("t")
+                    if t == "say":
+                        part = (ev.get("text") or "").strip()
+                        if part:
+                            reply += (" " if reply else "") + part
+                            self.speaker.say(part)
+                    elif t == "status":
+                        last_status = ev.get("text") or ""
+                        if last_status != last_status_prev[0]:
+                            last_status_prev[0] = last_status
+                            self.push("status", text=last_status)
+                    elif t == "done":
+                        if ev.get("error"):
+                            err = str(ev.get("error"))
+                    elif t == "error":
+                        err = str(ev.get("text") or ev.get("error") or "unknown error")
+        except urlerror.HTTPError as e:
+            if e.code == 409:
+                err = "busy"
+            else:
+                err = f"HTTP {e.code}"
+        except Exception as e:  # noqa: BLE001
+            log("daemon turn failed:", e)
+            err = str(e)
+        if err and not reply:
+            log("daemon turn error:", err)
+            self.push("error", text=err[:300])
+            if err == "busy":
+                self.speaker.say("One moment sir, I am still working on the last request.")
+            else:
+                self.speaker.say("Sorry sir, the agent daemon did not answer.")
+        self.push("turn", text=text, reply=reply[:500], error=err)
+        self.set_state("idle")
+
+
+ECHO_STOP = {"the", "a", "an", "to", "of", "from", "in", "on", "your", "you", "my", "is", "it",
+             "and", "or", "please", "this", "that", "for", "with", "do", "wants", "want", "yes", "no"}
+
+
+def looks_like_echo(text, question):
+    """True when the transcript is mostly words from the question we just spoke."""
+    tw = set(re.findall(r"[a-z0-9]+", (text or "").lower())) - ECHO_STOP
+    qw = set(re.findall(r"[a-z0-9]+", (question or "").lower()))
+    if len(tw) < 2:
+        return False
+    return len(tw & qw) / len(tw) >= 0.6
+
+
+def speech_level(audio):
+    """Peak frame loudness (0..1) - used to ignore silence and whisper hallucinations."""
+    if audio is None or len(audio) < 1280:
+        return 0.0
+    x = np.asarray(audio, dtype=np.float32) / 32768.0
+    n = len(x) // 1280 * 1280
+    if not n:
+        return 0.0
+    return float(np.sqrt((x[:n].reshape(-1, 1280) ** 2).mean(axis=1)).max())
+
+
+YES_WORDS = {"yes", "yeah", "yep", "yup", "ya", "ok", "okay", "sure", "correct", "affirmative",
+             "confirm", "confirmed", "approve", "approved", "definitely", "absolutely", "alright"}
+NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "negative", "never", "not"}
+
+
+def yes_no(text):
+    """Strict yes/no for confirmations: a short reply that starts with yes or no."""
+    ws = re.findall(r"[a-z']+", (text or "").lower())
+    if not ws or len(ws) > 8:
+        return None
+    # whisper sometimes prepends a stray word ("Hello yes."), so look at the first words
+    for w in ws[:3]:
+        if w in YES_WORDS:
+            return True
+        if w in NO_WORDS:
+            return False
+    return None
+
+
+def classify(text):
+    t = (text or "").lower().strip(" .,!")
+    if not t:
+        return "unknown"
+    if re.search(NO, t) and not re.search(r"\bno problem\b", t):
+        return "no"
+    if re.search(YES, t):
+        return "yes"
+    return "unknown"
+
+
+# ----------------------------------------------------------------------- http
+class Handler(BaseHTTPRequestHandler):
+    svc = None  # set at startup
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):  # quiet
+        pass
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authed(self):
+        tok = self.headers.get("X-KM-Token") or ""
+        q = self.path.split("token=", 1)[1].split("&")[0] if "token=" in self.path else ""
+        return (tok or q) == self.svc.token
+
+    def do_GET(self):  # noqa: N802
+        if not self._authed():
+            return self._json({"ok": False, "error": "unauthorized"}, 401)
+        path, _, qs = self.path.partition("?")
+        if path == "/status":
+            s = self.svc
+            return self._json({"ok": True, "state": s.state, "whisper": s.whisper_ready.is_set(),
+                               "whisper_model": s.cfg["whisper_model"], "wake": s.oww is not None,
+                               "wake_models": s.cfg["wake_models"], "speaking": s.speaker.speaking,
+                               "voice": Path(s.cfg["voice_model"]).name, "floor": round(s.floor),
+                               "wake_score": round(s.wake_score, 3), "wake_best": round(s.wake_best, 3),
+                               "wake_best_age": round(time.time() - s.wake_best_at, 1) if s.wake_best_at else None,
+                               "piper_error": s.speaker.load_error})
+        if path == "/events":
+            n = 0
+            for part in qs.split("&"):
+                if part.startswith("since="):
+                    try:
+                        n = int(part[6:])
+                    except ValueError:
+                        n = 0
+            return self._json({"ok": True, "events": self.svc.events.since(n), "last": self.svc.events.n})
+        return self._json({"ok": False, "error": "not found"}, 404)
+
+    def do_POST(self):  # noqa: N802
+        if not self._authed():
+            return self._json({"ok": False, "error": "unauthorized"}, 401)
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            d = json.loads(self.rfile.read(n).decode() or "{}")
+        except Exception:  # noqa: BLE001
+            d = {}
+        path = self.path.split("?")[0]
+        s = self.svc
+        if path == "/say":
+            text = d.get("text", "")
+            if d.get("wait"):
+                job = s.speaker.say(text, wait=True)
+                return self._json({"ok": not job["error"], "secs": round(job["secs"], 2), "error": job["error"]})
+            s.speaker.say(text)
+            return self._json({"ok": True})
+        if path == "/listen":
+            kw = {k: d[k] for k in ("max_s", "silence_s", "wait_start_s") if k in d}
+            res = s.ask_mic("listen", timeout=float(d.get("max_s", 15)) + 40, **kw)
+            return self._json({"ok": True, **(res or {})})
+        if path == "/confirm":
+            q = d.get("question") or "Shall I go ahead?"
+            res = s.ask_mic("confirm", timeout=90, question=q, max_s=d.get("max_s", 8),
+                            wait_start_s=d.get("wait_start_s", 6.0))
+            return self._json({"ok": True, **(res or {})})
+        if path == "/wake":
+            return self._json(s.wake_now())
+        if path == "/ask":
+            text = (d.get("text") or "").strip()
+            if not text:
+                return self._json({"ok": False, "error": "text required"}, 400)
+            with s.lock:
+                s.requests.append(Req("ask", text=text))
+            return self._json({"ok": True, "queued": True})
+        if path == "/state":
+            if d.get("state"):
+                s.set_state(str(d["state"]))
+            return self._json({"ok": True, "state": s.state})
+        return self._json({"ok": False, "error": "not found"}, 404)
+
+
+def main():
+    cfg = load_config()
+    svc = VoiceService(cfg)
+    Handler.svc = svc
+    srv = ThreadingHTTPServer(("127.0.0.1", int(cfg["port"])), Handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log(f"kashmoni voice service on 127.0.0.1:{cfg['port']} (token in {TOKEN_PATH})")
+    try:
+        svc._loop()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        svc.stop.set()
+        svc.mic.close()
+
+
+if __name__ == "__main__":
+    main()

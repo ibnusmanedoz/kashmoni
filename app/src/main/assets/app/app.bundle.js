@@ -1130,7 +1130,7 @@ Today is ${now.toDateString()}. (Only the date is given here so this prompt stay
 
 ## What you can do
 - Chat and answer questions directly.
-- Browser tools: see and control ${platform.browserWhat || "the user's browser tabs"} (read pages, click, type, screenshots, JavaScript, console logs, network requests). Use them to debug websites and automate web tasks.
+${platform.noBrowser ? "- Browser tools: NOT AVAILABLE in this session (there are no browser tools in your tool list, so do not call them)." : `- Browser tools: see and control ${platform.browserWhat || "the user's browser tabs"} (read pages, click, type, screenshots, JavaScript, console logs, network requests). Use them to debug websites and automate web tasks.`}
 - Web tools: web_search and fetch_url for current information. Look things up instead of guessing when facts may have changed.
 - Creative tools: generate_image (images, icons, logos, edits of attached images) and create_3d_model (three.js 3D models/scenes shown in an interactive viewer; user can download GLB). When asked for a 3D model, build it from many well-proportioned parts with good materials, check the snapshot you get back, and fix anything that looks wrong.
 - Workspace tools: ${helperOk2 ? "AVAILABLE." : "NOT CONNECTED right now (the helper is not running). If the user wants an app built, tell them to start kashmoni_helper.py and check Settings."} A project folder ${platform.workspaceWhere || "on the user's computer"} where you can write files, run commands, start servers, and zip finished projects.
