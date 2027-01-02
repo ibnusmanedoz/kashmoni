@@ -3355,7 +3355,7 @@ function wire() {
   startCreditWatch();
   startTaskWatch();
   startChatSync();
-  if (PLATFORM.name === "extension") { startOfficeBridge(); startBrowserRelay(); }   // PC only: LibreOffice bridge + voice browser relay
+  if (PLATFORM.name === "extension") startOfficeBridge();   // PC only: LibreOffice bridge (the voice browser relay lives in background.js)
   $("input").focus();
 })();
 
@@ -3408,41 +3408,6 @@ async function loAnswer(job) {
     }
   } catch (e) {
     return { ok: false, error: String(e.message || e) };
-  }
-}
-
-// Browser relay: the voice daemon is a plain Node process with no chrome.* APIs, so it asks the helper
-// (/browser/call). This panel - the only place that has the browser tools - long-polls /browser/next,
-// runs the call on the user's real tabs and posts the result back to /browser/answer.
-async function startBrowserRelay() {
-  let down = false;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  for (;;) {
-    const base = String(settings.helperUrl || "").replace(/\/$/, "");
-    if (!base || !settings.helperToken) { await sleep(5000); continue; }
-    try {
-      const r = await fetch(base + "/browser/next?wait=20", { headers: { "X-KashMoni-Token": settings.helperToken }, cache: "no-store" });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      if (down) { down = false; kmtrace("browser relay is back"); }
-      const job = (await r.json()).job;
-      if (!job || !job.id) continue;
-      kmtrace("relayed browser tool", job.name);
-      let ans;
-      try {
-        // The voice turn is the user's own request; the daemon has already asked out loud where needed.
-        const out = await runTool(job.name, job.args || {}, { settings, http: fetch, helperOk: true, confirm: async () => true });
-        ans = { ok: true, result: typeof out === "string" ? out : JSON.stringify(out) };
-      } catch (e) {
-        ans = { ok: false, error: String((e && e.message) || e) };
-      }
-      await fetch(base + "/browser/answer", {
-        method: "POST", headers: { "Content-Type": "application/json", "X-KashMoni-Token": settings.helperToken },
-        body: JSON.stringify({ id: job.id, ...ans }),
-      }).catch(() => {});
-    } catch (e) {
-      if (!down) { down = true; kmtrace("browser relay not running:", String((e && e.message) || e)); }
-      await sleep(5000);
-    }
   }
 }
 

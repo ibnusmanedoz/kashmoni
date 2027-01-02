@@ -1,17 +1,67 @@
 // Kash Moni AI - background service worker.
 // Opens the side panel when you click the toolbar icon (or press Alt+K).
 // All the AI work happens in the side panel itself.
-// One exception: "task finished" notices. The panel asks us to show them here, because the
-// notification must still appear when the panel itself is closed. Tapping it focuses the
-// browser window, reopens the panel and switches to that chat.
+// Two exceptions that must work even when the panel is closed:
+//  - "task finished" notices (the panel asks us to show them here). Tapping one focuses the
+//    browser window, reopens the panel and switches to that chat.
+//  - the voice browser relay: the voice daemon has no browser, so it asks the helper
+//    (/browser/call). This worker long-polls /browser/next, runs the browser tool on the real
+//    tabs and posts the result to /browser/answer - so voice control works with the panel shut.
+import { runTool } from "./js/tools.js";
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  startBrowserRelay();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  startBrowserRelay();
 });
+
+// The worker is woken by the alarm every minute, so the relay comes back after a sleep.
+if (chrome.alarms) {
+  chrome.alarms.get("km-relay", (a) => { if (!a) chrome.alarms.create("km-relay", { periodInMinutes: 1 }); });
+  chrome.alarms.onAlarm.addListener((a) => { if (a.name === "km-relay") startBrowserRelay(); });
+}
+
+// ------------------------------------------------------------ voice browser relay
+let relayRunning = false;
+async function relaySettings() {
+  try { const o = await chrome.storage.local.get(["km_settings"]); return o.km_settings || {}; } catch { return {}; }
+}
+async function startBrowserRelay() {
+  if (relayRunning) return;
+  relayRunning = true;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (;;) {
+    const settings = await relaySettings();
+    const base = String(settings.helperUrl || "").replace(/\/$/, "");
+    const token = settings.helperToken || "";
+    if (!base || !token) { await sleep(5000); continue; }
+    try {
+      const r = await fetch(base + "/browser/next?wait=20", { headers: { "X-KashMoni-Token": token }, cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const job = (await r.json()).job;
+      if (!job || !job.id) continue;
+      let ans;
+      try {
+        // The voice turn is the user's own request; the daemon has already asked out loud where needed.
+        const out = await runTool(job.name, job.args || {}, { settings, http: fetch, helperOk: true, confirm: async () => true });
+        ans = { ok: true, result: typeof out === "string" ? out : JSON.stringify(out) };
+      } catch (e) {
+        ans = { ok: false, error: String((e && e.message) || e) };
+      }
+      await fetch(base + "/browser/answer", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-KashMoni-Token": token },
+        body: JSON.stringify({ id: job.id, ...ans }),
+      }).catch(() => {});
+    } catch (e) {
+      await sleep(5000);
+    }
+  }
+}
+startBrowserRelay();
 
 // Fallback for browsers without side panel support: open the app in a tab.
 chrome.action.onClicked.addListener(async () => {

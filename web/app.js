@@ -3429,7 +3429,7 @@ function wire() {
   startCreditWatch();
   startTaskWatch();
   startChatSync();
-  if (PLATFORM.name === "extension") startOfficeBridge();   // the LibreOffice bridge lives on the PC only
+  if (PLATFORM.name === "extension") startOfficeBridge();   // PC only: LibreOffice bridge (the voice browser relay lives in background.js)
 })();
 
 // ------------------------------------------------------------------ LibreOffice menu: "Kash Moni AI"
