@@ -61,6 +61,12 @@ DEFAULTS = {
     "wake_verify_above": 0.92,                    # ... unless oww is this sure of itself
     "wake_snr": 2.5,                             # window peak must beat ambient noise by this factor                        # a window counts as speech when enough frames exceed it
     "awake_seconds": 8,          # after the hotkey, no wake word needed for a moment
+    "followup": True,            # after an answer keep listening: just carry on talking, no "hey jarvis" again
+    "followup_s": 12,            # how long to wait for the next sentence before it goes back to sleep
+    "followup_max": 8,           # most follow-up turns in a row without the wake word
+    "followup_min_level": 0.04,  # follow-up speech quieter than this is treated as silence/noise
+    "followup_guard_s": 1.5,     # only this long after the answer can a short blip be our own echo tail
+    "tail_guard_window_s": 1.5,  # after the wake word too: a short blip later than this is real speech ("stop", "yes")
     "whisper_model": "base.en",
     "whisper_dir": str(VOICE_ROOT / "models"),
     "voice_model": str(VOICE_ROOT / "voices" / "en_GB-alan-medium.onnx"),
@@ -583,7 +589,8 @@ class VoiceService:
             else:
                 time.sleep(min(left, 0.05))
 
-    def record(self, first=None, max_s=None, silence_s=None, wait_start_s=None, min_speech_s=0.25, tail_guard=False):
+    def record(self, first=None, max_s=None, silence_s=None, wait_start_s=None, min_speech_s=0.25, tail_guard=False,
+               tail_guard_for=None):
         # tail_guard: right after the wake word the mic still holds the tail of "hey jarvis". A short blip that
         # ends in silence within the first moments is that tail, not the command: drop it and keep listening
         # instead of closing the capture (that was why "hey jarvis" chimed and then went straight back to sleep).
@@ -593,6 +600,9 @@ class VoiceService:
         guard_s = float(self.cfg.get("tail_guard_s", 1.8))
         guard_voiced_s = float(self.cfg.get("tail_min_voiced_s", 0.6))
         blips = 0
+        t_call = time.time()  # tail_guard_for counts from here (a blip later on is real speech: "stop", "yes")
+        if tail_guard and tail_guard_for is None:
+            tail_guard_for = float(self.cfg.get("tail_guard_window_s", 1.5))
         f = first
         prev = deque(maxlen=4)
         frames = []
@@ -633,7 +643,8 @@ class VoiceService:
                 if dur >= max_s:
                     break
                 if silent >= silence_s:
-                    if tail_guard and blips < 3 and dur <= guard_s and voiced < guard_voiced_s:
+                    if (tail_guard and blips < 3 and dur <= guard_s and voiced < guard_voiced_s
+                            and (tail_guard_for is None or time.time() - t_call <= tail_guard_for)):
                         blips += 1
                         log(f"tail blip {dur:.2f}s (voiced {voiced:.2f}s) - still listening")
                         frames = []
@@ -763,6 +774,33 @@ class VoiceService:
                         self.set_state("idle")
                 else:
                     req.result = {"text": text, "secs": round(len(audio) / SR, 2)}
+            elif req.kind == "followup":
+                n = int(req.kw.get("n", 1))
+                self.set_state("listening")
+                self.push("followup", n=n)
+                audio = self.record(max_s=self.cfg["max_s"], silence_s=self.cfg["silence_s"],
+                                    wait_start_s=float(self.cfg.get("followup_s", 12)), tail_guard=True,
+                                    tail_guard_for=float(self.cfg.get("followup_guard_s", 1.5)))
+                raw = self.transcribe(audio) if len(audio) else ""
+                if raw and speech_level(audio) < float(self.cfg.get("followup_min_level", 0.04)):
+                    log(f"followup: too quiet (level {speech_level(audio):.3f}), ignoring {raw!r}")
+                    raw = ""
+                text = strip_wake(raw) if raw else ""
+                if raw and not text and wake_match(raw, self.pkeys):
+                    # "Hey Jarvis" on its own again - chime and listen for the command
+                    self.push("wake", score=None, hotkey=True)
+                    self.speaker.ding()
+                    self.drain_mic(0.35)
+                    audio = self.record(tail_guard=True)
+                    text = strip_wake(self.transcribe(audio) if len(audio) else "")
+                self.push("transcript", text=text, secs=round(len(audio) / SR, 2))
+                if text:
+                    self.set_state("thinking")
+                    threading.Thread(target=self.send_turn, args=(text,),
+                                     kwargs={"followup": n}, daemon=True).start()
+                else:
+                    self.set_state("idle")
+                req.result = text
             elif req.kind == "ask":
                 wake = True
                 text = str(req.kw.get("text") or "").strip()
@@ -825,7 +863,7 @@ class VoiceService:
         return {"ok": True}
 
     # ---- to the daemon
-    def send_turn(self, text):
+    def send_turn(self, text, followup=0):
         tok = ""
         try:
             tok = DAEMON_TOKEN.read_text().strip()
@@ -879,7 +917,15 @@ class VoiceService:
             else:
                 self.speaker.say("Sorry sir, the agent daemon did not answer.")
         self.push("turn", text=text, reply=reply[:500], error=err)
-        self.set_state("idle")
+        fu = int(self.cfg.get("followup_max", 0) or 0) if self.cfg.get("followup", True) else 0
+        if not err and followup < fu and not self.stop.is_set():
+            # continuous conversation: stay awake and wait for the next sentence without the wake word.
+            # the mic loop only serves this once the speaker has finished, so nothing of the answer is heard.
+            with self.lock:
+                self.requests.append(Req("followup", n=followup + 1))
+            self.set_state("listening")
+        else:
+            self.set_state("idle")
 
 
 ECHO_STOP = {"the", "a", "an", "to", "of", "from", "in", "on", "your", "you", "my", "is", "it",
