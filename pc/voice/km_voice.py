@@ -72,6 +72,20 @@ DEFAULTS = {
     "followup_max": 8,           # most follow-up turns in a row without the wake word
     "followup_min_level": 0.04,  # follow-up speech quieter than this is treated as silence/noise
     "followup_guard_s": 1.5,     # only this long after the answer can a short blip be our own echo tail
+    # voice mode = an open conversation, like chatting with the assistant in the side panel: it keeps the
+    # thread, suggests what could come next, and only goes away when Kash says "I am done"
+    "session": True,
+    "session_wait_s": 20,        # quiet seconds after an answer before it nudges Kash for the next sentence
+    "session_nudges": 3,         # most nudges in one session (1st asks the agent for a suggested next step)
+    "session_idle_s": 300,       # a session with no words at all for this long closes itself
+    "session_max_turns": 0,      # safety cap on turns in one session (0 = no cap)
+    "session_close_say": "Alright sir. I am done for now. Just call me when you need me.",
+    "session_nudge_say": "Are you still there, sir? Anything else you would like me to do?",
+    "session_close": ["i am done", "i'm done", "im done", "i am finished", "i'm finished",
+                      "that's all", "thats all", "that is all", "that's everything", "that is everything",
+                      "nothing else", "we are done", "we're done", "goodbye", "good bye", "bye", "bye bye",
+                      "end session", "stop the session"],
+    "deny_say": "You are an intruder.",   # spoken right after the deny beep when a wrong voice gives an order
     "tail_guard_window_s": 1.5,  # after the wake word too: a short blip later than this is real speech ("stop", "yes")
     "whisper_model": "base.en",
     "whisper_dir": str(VOICE_ROOT / "models"),
@@ -157,24 +171,18 @@ def chime(sr=22050):
     return out
 
 
-def error_beeps(sr=22050, beeps=4):
-    """Several low, harsh beeps as raw s16le bytes: "that voice may not give orders".
-
-    Deliberately falling in pitch and louder than the friendly wake chime so it is never
-    mistaken for "I am listening".
-    """
+def deny_beep(sr=22050):
+    """One simple flat 'no' buzz (raw s16le bytes): two quick low notes, nothing musical.
+    Played once when a wrong voice tries to give orders, right before "You are an intruder." """
     out = b""
-    for i in range(int(beeps)):
-        freq = (233.0, 207.0, 185.0, 165.0)[i % 4]
-        ms = 130 if i < int(beeps) - 1 else 190
-        gap = 90
+    for freq, ms in ((310.0, 120), (215.0, 150)):
         n = int(sr * ms / 1000)
         t = np.arange(n) / sr
         w = np.sin(2 * np.pi * freq * t)
-        tone = 0.55 * np.sign(w) + 0.45 * w          # buzzy, like a harsh "denied" tone
-        fade = np.minimum(1.0, np.minimum(t, t[::-1]) * sr / 90)
-        out += (tone * fade * 0.30 * 32767).astype(np.int16).tobytes()
-        out += np.zeros(int(sr * gap / 1000), dtype=np.int16).tobytes()
+        tone = 0.5 * w + 0.4 * np.sin(3 * np.pi * freq * t)   # low, flat and a bit buzzy
+        fade = np.minimum(1.0, np.minimum(t, t[::-1]) * sr / 120)
+        out += (tone * fade * 0.25 * 32767).astype(np.int16).tobytes()
+        out += np.zeros(int(sr * 0.03), dtype=np.int16).tobytes()
     return out
 
 
@@ -245,11 +253,12 @@ class Speaker:
             job["done"].wait(5)
         return job
 
-    def error_beeps(self, times=1):
-        """Wrong voice refused: queue the harsh error beeps (non-blocking)."""
-        job = {"text": "", "done": threading.Event(), "secs": 0.0, "error": None,
-               "chime": False, "beeps": max(1, int(times))}
-        log(f"error beeps: wrong voice refused ({job['beeps']} x 4 beeps)")
+    def deny(self, text=None):
+        """Wrong voice refused: a simple deny beep, then the words "You are an intruder." (non-blocking)."""
+        say = text if text is not None else str(self.cfg.get("deny_say") or "You are an intruder.")
+        job = {"text": say, "done": threading.Event(), "secs": 0.0, "error": None,
+               "chime": False, "deny": 1}
+        log(f"deny: wrong voice refused (deny beep, then say {say!r})")
         with self.cv:
             self.q.append(job)
             self.cv.notify()
@@ -361,8 +370,8 @@ class Speaker:
             try:
                 if job["chime"]:
                     self._play_raw(chime(), 22050)
-                for _ in range(int(job.get("beeps") or 0)):
-                    self._play_raw(error_beeps(), 22050)
+                for _ in range(int(job.get("deny") or 0)):
+                    self._play_raw(deny_beep(), 22050)
                 if job["text"]:
                     clean = speakable(job["text"])
                     if clean:
@@ -675,6 +684,10 @@ class VoiceService:
         self.wake_heard_at = 0.0
         self.barge = threading.Event()          # set when Kash interrupts an answer
         self.turn_active = False                # a /turn request to the daemon is in flight
+        self.session = False                    # voice mode: open conversation until "I am done"
+        self.session_last = 0.0                 # when Kash last spoke in this session
+        self.session_nudges = 0                 # quiet rounds so far in this session
+        self.session_turns = 0                  # turns so far in this session
         self.vp = VoicePrint(cfg)
         self.vp_score = None
         self.ptt = PttKey(cfg.get("ptt_binding", "<Super>k"))
@@ -1091,9 +1104,9 @@ class VoiceService:
             log(f"voiceprint: rejected {why} (score {sc:.2f} < {thr})")
             self.push("voiceprint", score=round(sc, 3), ok=False)
             try:
-                self.speaker.error_beeps()
+                self.speaker.deny()
             except Exception as e:  # noqa: BLE001
-                log("error beeps failed:", e)
+                log("deny cue failed:", e)
             return False
         log(f"voiceprint: ok {why} (score {sc:.2f} >= {thr})")
         return True
@@ -1113,6 +1126,66 @@ class VoiceService:
         rel["thread"] = threading.Thread(target=run, daemon=True)
         rel["thread"].start()
         return rel
+
+    # ---- voice mode: one open conversation until "I am done"
+    def open_session(self):
+        """Voice mode: keep the conversation open (like a chat in the side panel). It lasts until
+        Kash says he is done - no time window, no turn cap (unless session_max_turns is set)."""
+        if not self.cfg.get("session", True):
+            return
+        if not self.session:
+            log("session: opened - the conversation holds until 'I am done'")
+            self.push("session", open=True)
+        self.session = True
+        self.session_last = time.time()
+        self.session_nudges = 0
+        self.session_turns = 0
+
+    def close_session(self, say=None):
+        """End the voice conversation. The chat history itself is kept by the agent daemon."""
+        if self.session:
+            self.session = False
+            self.session_nudges = 0
+            turns, self.session_turns = self.session_turns, 0
+            log(f"session: closed after {turns} turns")
+            self.push("session", open=False, turns=turns)
+        if say:
+            try:
+                self.speaker.say(str(say))
+            except Exception as e:  # noqa: BLE001
+                log("session close say failed:", e)
+
+    def is_done(self, text):
+        """True when Kash ends the voice conversation: "I am done", "that's all", "goodbye" ..."""
+        return done_match(text, self.cfg.get("session_close") or [])
+
+    def session_quiet(self):
+        """An open session with no answer: nudge, ask the agent for a suggested next step,
+        and only close it after session_nudges quiet rounds or a long silence."""
+        if not self.session:
+            return
+        idle = time.time() - self.session_last
+        if idle >= float(self.cfg.get("session_idle_s", 300)):
+            log(f"session: silent for {idle:.0f}s, closing")
+            self.close_session(say=self.cfg.get("session_close_say"))
+            self.set_state("idle")
+            return
+        if self.session_nudges >= int(self.cfg.get("session_nudges", 3)):
+            log("session: no answer after the nudges, closing")
+            self.close_session(say=self.cfg.get("session_close_say"))
+            self.set_state("idle")
+            return
+        self.session_nudges += 1
+        if self.session_nudges == 1:
+            # like the assistant in the side panel: it offers what could come next, unprompted
+            log("session: quiet - asking the agent for a suggested next step")
+            threading.Thread(target=self.send_turn, args=("",), kwargs={"nudge": True}, daemon=True).start()
+        else:
+            log(f"session: quiet nudge {self.session_nudges}")
+            self.speaker.say(str(self.cfg.get("session_nudge_say") or "Are you still there, sir?"))
+            with self.lock:
+                self.requests.append(Req("followup", n=1))
+            self.set_state("listening")
 
     def _serve(self, req, first_frame):
         try:
@@ -1146,9 +1219,17 @@ class VoiceService:
                             self.set_state("listening")
                 if wake and text and not self.voice_ok(audio, "wake"):
                     text = ""
+                    self.close_session()             # a wrong voice does not get the conversation either
                 if wake:
                     req.result = text
-                    if text:
+                    if text and self.is_done(text):
+                        # "I am done" right after the wake word: no answer needed, just sign off
+                        log("session: Kash said he is done:", text[:60])
+                        self.close_session(say=self.cfg.get("session_close_say"))
+                        req.result = ""
+                        self.set_state("idle")
+                    elif text:
+                        self.open_session()
                         self.set_state("thinking")
                         if self.turn_active:
                             # Kash spoke while the last request was still being worked out:
@@ -1167,10 +1248,12 @@ class VoiceService:
                     req.result = {"text": text, "secs": round(len(audio) / SR, 2)}
             elif req.kind == "followup":
                 n = int(req.kw.get("n", 1))
+                sess = bool(self.session and self.cfg.get("session", True))
                 self.set_state("listening")
                 self.push("followup", n=n)
                 audio = self.record(max_s=self.cfg["max_s"], silence_s=self.cfg["silence_s"],
-                                    wait_start_s=float(self.cfg.get("followup_s", 12)), tail_guard=True,
+                                    wait_start_s=float(self.cfg.get("session_wait_s" if sess else "followup_s", 20)),
+                                    tail_guard=True,
                                     tail_guard_for=float(self.cfg.get("followup_guard_s", 1.5)))
                 raw = self.transcribe(audio) if len(audio) else ""
                 if raw and speech_level(audio) < float(self.cfg.get("followup_min_level", 0.04)):
@@ -1179,6 +1262,7 @@ class VoiceService:
                 text = strip_wake(raw) if raw else ""
                 if text and not self.voice_ok(audio, "followup"):
                     text = ""
+                    self.close_session()          # a wrong voice ends the conversation right there
                 if raw and not text and wake_match(raw, self.pkeys):
                     # "Hey Jarvis" on its own again - chime and listen for the command
                     self.push("wake", score=None, hotkey=True)
@@ -1188,11 +1272,22 @@ class VoiceService:
                     text = strip_wake(self.transcribe(audio) if len(audio) else "")
                     if text and not self.voice_ok(audio, "followup"):
                         text = ""
+                        self.close_session()
                 self.push("transcript", text=text, secs=round(len(audio) / SR, 2))
-                if text:
+                if text and self.is_done(text):
+                    # "I am done": sign off and go back to sleep. The chat history is kept.
+                    log("session: Kash said he is done:", text[:60])
+                    self.close_session(say=self.cfg.get("session_close_say"))
+                    self.set_state("idle")
+                elif text:
+                    self.session_turns += 1
+                    self.session_last = time.time()
+                    self.session_nudges = 0
                     self.set_state("thinking")
                     threading.Thread(target=self.send_turn, args=(text,),
                                      kwargs={"followup": n}, daemon=True).start()
+                elif sess and self.session:
+                    self.session_quiet()
                 else:
                     self.set_state("idle")
                 req.result = text
@@ -1309,7 +1404,7 @@ class VoiceService:
         return {"ok": True}
 
     # ---- to the daemon
-    def send_turn(self, text, followup=0):
+    def send_turn(self, text, followup=0, nudge=False):
         tok = ""
         try:
             tok = DAEMON_TOKEN.read_text().strip()
@@ -1317,7 +1412,8 @@ class VoiceService:
             pass
         self.barge.clear()
         self.turn_active = True
-        body = json.dumps({"text": text, "source": "voice"}).encode()
+        body = json.dumps({"nudge": True, "source": "voice"} if nudge
+                          else {"text": text, "source": "voice"}).encode()
         r = urlrequest.Request(self.cfg["daemon_url"], data=body, method="POST",
                                headers={"Content-Type": "application/json",
                                         "X-KM-Agent-Token": tok})
@@ -1375,10 +1471,17 @@ class VoiceService:
                 self.speaker.say("Sorry sir, the agent daemon did not answer.")
         self.push("turn", text=text, reply=reply[:500], error=err)
         self.turn_active = False
+        sess = bool(self.session and self.cfg.get("session", True))
         fu = int(self.cfg.get("followup_max", 0) or 0) if self.cfg.get("followup", True) else 0
-        if not err and followup < fu and not self.stop.is_set():
-            # continuous conversation: stay awake and wait for the next sentence without the wake word.
-            # the mic loop only serves this once the speaker has finished, so nothing of the answer is heard.
+        cap = int(self.cfg.get("session_max_turns", 0) or 0)
+        if sess and cap and self.session_turns >= cap:
+            log(f"session: turn cap {cap} reached, closing")
+            self.close_session(say=self.cfg.get("session_close_say"))
+            sess = False
+        if (sess or (not err and followup < fu)) and not self.stop.is_set():
+            # voice mode / continuous conversation: stay awake and wait for the next sentence without
+            # the wake word. the mic loop only serves this once the speaker has finished, so nothing
+            # of the answer is heard.
             with self.lock:
                 self.requests.append(Req("followup", n=followup + 1))
             self.set_state("listening")
@@ -1474,6 +1577,34 @@ def strip_wake(text):
         prev = t
         t = _WAKE_HEAD.sub("", t, count=1).strip()
     return t
+
+
+def done_match(text, phrases):
+    """True when the words are only a sign-off: "I am done", "that's all, thank you", "goodbye"."""
+    filler = {"ok", "okay", "alright", "alrighty", "so", "then", "well", "yes", "yeah", "hey", "kash",
+              "jarvis", "thank", "thanks", "you", "for", "now", "sir", "please", "and", "very", "much"}
+
+    def norm(s):
+        return re.sub(r"\s+", " ", re.sub(r"[^a-z' ]+", " ", str(s or "").lower())).strip()
+
+    core = " ".join(w for w in norm(text).split() if w not in filler)
+    if not core:
+        return False
+    for p in phrases or []:
+        pn = norm(p)
+        if not pn:
+            continue
+        if core == pn:
+            return True
+        if core.startswith(pn + " "):
+            rest = core[len(pn) + 1:].split()
+        elif core.endswith(" " + pn):
+            rest = core[:-(len(pn) + 1)].split()
+        else:
+            continue
+        if len(rest) <= 2:          # "I am done with that" yes, "tell me when I am done" no
+            return True
+    return False
 
 
 def wake_match(text, pkeys):

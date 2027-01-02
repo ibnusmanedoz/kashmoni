@@ -234,7 +234,7 @@ async function daemonRunTool(name, args, ctx) {
   // the helper ports / http stub: tools.js calls ctx.http || fetch
   return runTool(name, args, ctx);
 }
-const PLATFORM_INTRO = "You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would.";
+const PLATFORM_INTRO = "You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would. This is one long, persistent voice conversation (same as a chat in the side panel): you keep the whole history, and it stays open until the user says \"I am done\". So behave like the assistant there: after answering, if a next step would help, offer one short suggestion in a single sentence (\"Shall I also...\" / \"Next I could...\") and wait for the reply.";
 const PLATFORM = {
   name: "daemon",
   get intro() { return PLATFORM_INTRO + (relayReady() ? " You also have the browser tools: they run inside the user's open Kash Moni side panel, on the real Brave tabs, so you can read the page the user is looking at, click, type and run scripts there. Say briefly what you are doing in the browser before a slow call." : ""); },
@@ -249,6 +249,9 @@ const PLATFORM = {
 let busy = false;
 let turnAC = null;          // AbortController of the running turn (POST /cancel = barge-in)
 let cancelled = false;
+// sent as a normal user line when the voice session has gone quiet, so the reply is spoken and saved
+const NUDGE_TEXT = "[The voice session is quiet - the user has not said anything. Offer one short, concrete next step or question in a single speakable sentence, no preamble.]";
+
 async function turn(text, emit) {
   chat.messages.push({ role: "user", content: text });
   const ac = new AbortController();
@@ -346,7 +349,8 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && u.pathname === "/turn") {
     let body = {};
     try { body = JSON.parse((await readBody(req)) || "{}"); } catch { return json(res, 400, { error: "bad json" }); }
-    const text = String(body.text || "").trim();
+    const nudge = body.nudge === true;      // voice mode: the user went quiet, offer a next step
+    const text = nudge ? NUDGE_TEXT : String(body.text || "").trim();
     if (!text) return json(res, 400, { error: "empty text" });
     if (busy) return json(res, 409, { error: "busy" });
     busy = true;

@@ -621,8 +621,9 @@ ${body}`;
 }
 async function runTool(name, args, ctx) {
   args = args || {};
-  const mode = (ctx.settings || {}).confirmMode === "always" ? "always" : "safe";
-  if (mode === "always" || needsApproval(name, args)) {
+  const raw = ctx.mode || (ctx.settings || {}).confirmMode;
+  const mode = raw === "never" || raw === "always" ? raw : "safe";
+  if (mode === "always" || mode !== "never" && needsApproval(name, args)) {
     let ok = false;
     if (typeof ctx.confirm === "function") {
       try {
@@ -1903,7 +1904,7 @@ async function daemonRunTool(name, args, ctx) {
   }
   return runTool(name, args, ctx);
 }
-var PLATFORM_INTRO = "You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would.";
+var PLATFORM_INTRO = `You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would. This is one long, persistent voice conversation (same as a chat in the side panel): you keep the whole history, and it stays open until the user says "I am done". So behave like the assistant there: after answering, if a next step would help, offer one short suggestion in a single sentence ("Shall I also..." / "Next I could...") and wait for the reply.`;
 var PLATFORM = {
   name: "daemon",
   get intro() {
@@ -1920,6 +1921,7 @@ var PLATFORM = {
 var busy = false;
 var turnAC = null;
 var cancelled = false;
+var NUDGE_TEXT = "[The voice session is quiet - the user has not said anything. Offer one short, concrete next step or question in a single speakable sentence, no preamble.]";
 async function turn(text, emit) {
   chat.messages.push({ role: "user", content: text });
   const ac = new AbortController();
@@ -2033,7 +2035,8 @@ var server = http.createServer(async (req, res) => {
     } catch {
       return json(res, 400, { error: "bad json" });
     }
-    const text = String(body.text || "").trim();
+    const nudge = body.nudge === true;
+    const text = nudge ? NUDGE_TEXT : String(body.text || "").trim();
     if (!text) return json(res, 400, { error: "empty text" });
     if (busy) return json(res, 409, { error: "busy" });
     busy = true;
