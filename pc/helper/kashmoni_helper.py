@@ -1864,6 +1864,7 @@ def act_info(_):
                   ["node", "npm", "npx", "python3", "pip", "git", "zip", "php", "java"]},
         "running": list_procs(),
         "git_install": is_git_install(), "repo_root": str(REPO_ROOT) if is_git_install() else None,
+        "browser_relay": brel_online(),        # the Kash Moni side panel is open and polling
     }
 
 
@@ -3110,8 +3111,84 @@ def act_usage(d):
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ browser relay
+# Only the browser extension can run the browser tools (chrome.tabs / scripting / debugger). The voice
+# daemon has no browser, so it posts to /browser/call; the open Kash Moni side panel polls /browser/next,
+# runs the tool there and posts the result to /browser/answer.
+BREL = {"q": [], "wait": {}, "lock": threading.Condition(), "seen": 0.0, "n": 0}
+
+
+def brel_touch():
+    BREL["seen"] = time.time()
+
+
+def brel_online():
+    return (time.time() - BREL["seen"]) < 45
+
+
+def brel_call(data):
+    """Daemon side: queue a browser tool call and wait for the side panel's answer."""
+    name = str(data.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error": "missing tool name"}
+    if not brel_online():
+        return {"ok": False, "error": "The browser tools need the Kash Moni side panel open in Brave. "
+                                     "Open the Kash Moni side panel (its icon in the toolbar) and try again."}
+    try:
+        timeout = max(1.0, min(120.0, float(data.get("timeout") or 60)))
+    except Exception:
+        timeout = 60.0
+    ev = threading.Event()
+    with BREL["lock"]:
+        BREL["n"] += 1
+        jid = "b%d" % BREL["n"]
+        BREL["wait"][jid] = {"ev": ev, "out": None}
+        BREL["q"].append({"id": jid, "name": name, "args": data.get("args") or {}})
+        BREL["lock"].notify_all()
+    ev.wait(timeout)
+    with BREL["lock"]:
+        slot = BREL["wait"].pop(jid, None)
+        BREL["q"] = [x for x in BREL["q"] if x["id"] != jid]
+    out = (slot or {}).get("out")
+    if not out:
+        return {"ok": False, "error": "The browser did not answer within %d s (page busy or a dialog is open)." % int(timeout)}
+    return out
+
+
+def brel_next(wait=20.0):
+    """Extension side: long-poll for a browser tool call to run."""
+    brel_touch()
+    end = time.time() + wait
+    with BREL["lock"]:
+        while not BREL["q"] and time.time() < end:
+            BREL["lock"].wait(max(0.05, end - time.time()))
+        job = BREL["q"].pop(0) if BREL["q"] else None
+    return {"ok": True, "job": job}
+
+
+def brel_answer(data):
+    """Extension side: the result of a relayed browser tool call."""
+    jid = str(data.get("id") or "")
+    with BREL["lock"]:
+        slot = BREL["wait"].get(jid)
+        if not slot:
+            return {"ok": False, "error": "unknown or expired job"}
+        slot["out"] = {k: data[k] for k in ("ok", "result", "error") if k in data}
+        slot["ev"].set()
+    return {"ok": True}
+
+
+def act_browser_call(data):
+    return brel_call(data)
+
+
+def act_browser_answer(data):
+    return brel_answer(data)
+
+
 ACTIONS = {
     "map": act_map, "diff": act_diff, "usage": act_usage,
+    "browser/call": act_browser_call, "browser/answer": act_browser_answer,
     "phone": act_phone,
     "info": act_info, "run": act_run, "write": act_write, "edit": act_edit, "read": act_read,
     "list": act_list, "delete": act_delete, "start": act_start, "logs": act_logs,
@@ -3227,6 +3304,12 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if u.path == "/browser/next":
+            try:
+                w = float((qs.get("wait") or ["20"])[0])
+            except Exception:
+                w = 20.0
+            return self._send(200, brel_next(max(0.0, min(30.0, w))))
         return self._send(404, {"ok": False, "error": "unknown path"})
 
     def do_POST(self):

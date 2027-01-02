@@ -57,10 +57,10 @@ function saveChat() {
 }
 
 // ------------------------------------------------------------------ workspace helper status
-let helperAt = 0, helperOk = false;
+let helperAt = 0, helperOk = false, helperBrowser = false;   // helperBrowser: the Kash Moni side panel is open and can run browser tools
 async function checkHelper() {
   if (Date.now() - helperAt < 60000) return helperOk;
-  helperAt = Date.now(); helperOk = false;
+  helperAt = Date.now(); helperOk = false; helperBrowser = false;
   try {
     const r = await fetch(String(settings.helperUrl || "").replace(/\/$/, "") + "/info", {
       method: "POST", headers: { "X-KashMoni-Token": settings.helperToken || "", "Content-Type": "application/json" },
@@ -68,7 +68,8 @@ async function checkHelper() {
     });
     const j = await r.json();
     helperOk = !!j.ok;
-  } catch { helperOk = false; }
+    helperBrowser = !!j.browser_relay;
+  } catch { helperOk = false; helperBrowser = false; }
   return helperOk;
 }
 
@@ -181,18 +182,35 @@ async function localTool(name, args) {
 
 // ------------------------------------------------------------------ platform
 const BROWSER_NAMES = new Set(BROWSER_TOOLS.map((t) => t.function.name));
+const relayReady = () => helperBrowser && !!(settings.helperUrl && settings.helperToken);
+// Browser tools run where the browser is: the open Kash Moni side panel picks the call up through the helper
+// (POST /browser/call) and answers with the result.
+async function browserRelay(name, args) {
+  const base = String(settings.helperUrl || "").replace(/\/$/, "");
+  const r = await fetch(base + "/browser/call", {
+    method: "POST", headers: { "X-KashMoni-Token": settings.helperToken || "", "Content-Type": "application/json" },
+    body: JSON.stringify({ name, args: args || {}, timeout: 75 }), signal: AbortSignal.timeout(90000),
+  });
+  const j = await r.json();
+  if (!j.ok) return "Error: " + (j.error || "the browser call failed");
+  return String(j.result || "");
+}
 async function daemonRunTool(name, args, ctx) {
-  if (BROWSER_NAMES.has(name)) return { error: "Browser tools are not available in voice sessions. Use web_search / fetch_url or the workspace tools instead." };
+  if (BROWSER_NAMES.has(name)) {
+    if (relayReady()) return browserRelay(name, args);
+    return "Error: The browser tools need the Kash Moni side panel open in Brave (its icon in the toolbar). Tell the user to open it and ask again, or use web_search / fetch_url instead.";
+  }
   if (name === "generate_image" || name === "create_3d_model") return { error: "Image and 3D generation are not available in voice sessions; ask the user to use the Kash Moni side panel." };
   // the helper ports / http stub: tools.js calls ctx.http || fetch
   return runTool(name, args, ctx);
 }
+const PLATFORM_INTRO = "You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would.";
 const PLATFORM = {
   name: "daemon",
-  intro: "You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would.",
-  noBrowser: true,
+  get intro() { return PLATFORM_INTRO + (relayReady() ? " You also have the browser tools: they run inside the user's open Kash Moni side panel, on the real Brave tabs, so you can read the page the user is looking at, click, type and run scripts there. Say briefly what you are doing in the browser before a slow call." : ""); },
+  get noBrowser() { return !relayReady(); },
   workspaceWhere: "on the user's computer (served by kashmoni_helper.py)",
-  toolList: (ok) => [...WEB_TOOLS, ...(ok ? WORKSPACE_TOOLS : [])],
+  toolList: (ok) => [...(relayReady() ? BROWSER_TOOLS : []), ...WEB_TOOLS, ...(ok ? WORKSPACE_TOOLS : [])],
   runTool: daemonRunTool,
   http: (url, opts) => fetch(url, opts),
 };
