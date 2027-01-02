@@ -45,7 +45,10 @@ VOICE_ROOT = Path.home() / ".local/share/kashmoni-voice"
 DEFAULTS = {
     "port": 8790,
     "wake_models": ["hey_jarvis_v0.1"],
-    "wake_threshold": 0.5,
+    "wake_threshold": 0.4,
+    "wake_phrases": ["hey kash", "kash moni"],   # spoken ack phrases checked by a tiny Whisper model
+    "wake_whisper_model": "tiny.en",
+    "wake_window_s": 2.6,
     "awake_seconds": 8,          # after the hotkey, no wake word needed for a moment
     "whisper_model": "base.en",
     "whisper_dir": str(VOICE_ROOT / "models"),
@@ -305,8 +308,15 @@ class VoiceService:
         self.whisper_ready = threading.Event()
         self.whisper_error = None
         self.oww = None
+        self.wake_whisper = None
+        self.wake_buf = deque(maxlen=max(4, int(float(self.cfg["wake_window_s"]) * SR / FRAME)))
+        self.wake_loud = deque(maxlen=self.wake_buf.maxlen)
+        self.phrase_re = phrase_regex(self.cfg.get("wake_phrases") or [])
+        self.last_phrase_at = 0.0
         threading.Thread(target=self._load_whisper, daemon=True).start()
         threading.Thread(target=self._load_wake, daemon=True).start()
+        if self.phrase_re is not None:
+            threading.Thread(target=self._load_wake_whisper, daemon=True).start()
 
     # ---- models
     def _load_whisper(self):
@@ -343,6 +353,42 @@ class VoiceService:
             log("wake models:", ", ".join(Path(p).name for p in paths))
         except Exception as e:  # noqa: BLE001
             log("wake model load failed:", e)
+
+    def _load_wake_whisper(self):
+        try:
+            from faster_whisper import WhisperModel
+            t0 = time.time()
+            self.wake_whisper = WhisperModel(self.cfg["wake_whisper_model"], device="cpu", compute_type="int8",
+                                             download_root=self.cfg["whisper_dir"])
+            log(f"wake whisper {self.cfg['wake_whisper_model']} ready in {time.time() - t0:.1f}s")
+        except Exception as e:  # noqa: BLE001
+            log("wake whisper load failed:", e)
+
+    def _phrase_wake_feed(self, frame):
+        """Watch the last few seconds of mic audio for a spoken wake phrase ("hey kash")."""
+        if self.wake_whisper is None or self.phrase_re is None:
+            return False
+        rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
+        self.wake_buf.append(frame)
+        self.wake_loud.append(rms > max(300.0, self.floor * 2.5))
+        now = time.time()
+        if now - self.last_phrase_at < 1.0 or len(self.wake_buf) < self.wake_buf.maxlen:
+            return False
+        if sum(self.wake_loud) * FRAME / SR < 0.3:      # no speech in the window
+            return False
+        self.last_phrase_at = now
+        try:
+            x = np.concatenate(list(self.wake_buf)).astype(np.float32) / 32768.0
+            segs, _ = self.wake_whisper.transcribe(x, language="en", beam_size=1, vad_filter=False,
+                                                   condition_on_previous_text=False, without_timestamps=True)
+            text = " ".join(sg.text.strip() for sg in segs).strip()
+        except Exception as e:  # noqa: BLE001
+            log("wake whisper failed:", e)
+            return False
+        if self.phrase_re and text and self.phrase_re.search(text.lower()):
+            log("phrase wake:", repr(text))
+            return True
+        return False
 
     def set_state(self, s):
         self.state = s
@@ -452,21 +498,30 @@ class VoiceService:
             if req is not None:
                 self._serve(req, frame)
                 continue
-            if busy or self.oww is None:
+            if busy:
+                self.wake_buf.clear()
+                self.wake_loud.clear()
                 continue
-            try:
-                preds = self.oww.predict(frame)
-            except Exception as e:  # noqa: BLE001
-                log("wake predict failed:", e)
-                self.oww = None
-                continue
-            score = max(preds.values()) if preds else 0.0
+            score = 0.0
+            if self.oww is not None:
+                try:
+                    preds = self.oww.predict(frame)
+                except Exception as e:  # noqa: BLE001
+                    log("wake predict failed:", e)
+                    self.oww = None
+                    preds = None
+                if preds:
+                    score = max(preds.values())
             self.wake_score = float(score)
             if score > self.wake_best:
                 self.wake_best = float(score)
                 self.wake_best_at = time.time()
-            hotkey = time.time() < self.awake_until and score < float(self.cfg["wake_threshold"])
-            if score >= float(self.cfg["wake_threshold"]) or hotkey:
+            phrase = self._phrase_wake_feed(frame)
+            hotkey = time.time() < self.awake_until and score < float(self.cfg["wake_threshold"]) and not phrase
+            if score >= float(self.cfg["wake_threshold"]) or phrase or hotkey:
+                self.wake_buf.clear()
+                self.wake_loud.clear()
+                self.last_phrase_at = time.time() + 1.0
                 self.awake_until = 0.0
                 try:
                     self.oww.reset()
@@ -641,6 +696,27 @@ def speech_level(audio):
 YES_WORDS = {"yes", "yeah", "yep", "yup", "ya", "ok", "okay", "sure", "correct", "affirmative",
              "confirm", "confirmed", "approve", "approved", "definitely", "absolutely", "alright"}
 NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "negative", "never", "not"}
+
+
+# words Whisper / the mic are likely to write instead of the right one
+_WAKE_CONFUSE = {
+    "hey": ["hey", "hay", "hi", "hei", "ok", "okay", "a", "air"],
+    "kash": ["kash", "cash", "cache", "catch", "katch", "kosh", "kush", "kass", "cush", "katch"],
+    "moni": ["moni", "money", "monie", "monny", "manny", "monie"],
+}
+
+
+def phrase_regex(phrases):
+    """Turn ["hey kash", "kash moni"] into one loose regex (word confusions allowed)."""
+    pats = []
+    for ph in phrases or []:
+        words = re.findall(r"[a-z']+", str(ph).lower())
+        if not words:
+            continue
+        pats.append(r"\s+".join("(?:" + "|".join(_WAKE_CONFUSE.get(w, [w])) + ")" for w in words))
+    if not pats:
+        return None
+    return re.compile(r"\b(?:" + "|".join(pats) + r")\b")
 
 
 def yes_no(text):
