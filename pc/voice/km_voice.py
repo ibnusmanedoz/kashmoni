@@ -72,6 +72,8 @@ DEFAULTS = {
     "followup_max": 8,           # most follow-up turns in a row without the wake word
     "followup_min_level": 0.04,  # follow-up speech quieter than this is treated as silence/noise
     "followup_guard_s": 1.5,     # only this long after the answer can a short blip be our own echo tail
+    "followup_chime": True,       # short chime when the mic goes live again after an answer ("your turn")
+    "followup_chime_gap_s": 0.2,  # mic audio dropped after the chime so it is not heard as speech
     # voice mode = an open conversation, like chatting with the assistant in the side panel: it keeps the
     # thread, suggests what could come next, and only goes away when Kash says "I am done"
     "session": True,
@@ -79,8 +81,8 @@ DEFAULTS = {
     "session_nudges": 3,         # most nudges in one session (1st asks the agent for a suggested next step)
     "session_idle_s": 300,       # a session with no words at all for this long closes itself
     "session_max_turns": 0,      # safety cap on turns in one session (0 = no cap)
-    "session_close_say": "Alright sir. I am done for now. Just call me when you need me.",
-    "session_nudge_say": "Are you still there, sir? Anything else you would like me to do?",
+    "session_close_say": "Alright boss. I am done for now. Just call me when you need me.",
+    "session_nudge_say": "Are you still there, boss? Anything else you would like me to do?",
     "session_close": ["i am done", "i'm done", "im done", "i am finished", "i'm finished",
                       "that's all", "thats all", "that is all", "that's everything", "that is everything",
                       "nothing else", "we are done", "we're done", "goodbye", "good bye", "bye", "bye bye",
@@ -1182,7 +1184,7 @@ class VoiceService:
             threading.Thread(target=self.send_turn, args=("",), kwargs={"nudge": True}, daemon=True).start()
         else:
             log(f"session: quiet nudge {self.session_nudges}")
-            self.speaker.say(str(self.cfg.get("session_nudge_say") or "Are you still there, sir?"))
+            self.speaker.say(str(self.cfg.get("session_nudge_say") or "Are you still there, boss?"))
             with self.lock:
                 self.requests.append(Req("followup", n=1))
             self.set_state("listening")
@@ -1251,6 +1253,12 @@ class VoiceService:
                 sess = bool(self.session and self.cfg.get("session", True))
                 self.set_state("listening")
                 self.push("followup", n=n)
+                if self.cfg.get("followup_chime", True):
+                    # the answer has been read out and the mic is live again: a short chime so Kash knows
+                    # it is his turn. Drain the mic afterwards so the chime itself is not taken for speech.
+                    log("your-turn chime (followup): mic is live again")
+                    self.speaker.ding()
+                    self.drain_mic(float(self.cfg.get("followup_chime_gap_s", 0.2)))
                 audio = self.record(max_s=self.cfg["max_s"], silence_s=self.cfg["silence_s"],
                                     wait_start_s=float(self.cfg.get("session_wait_s" if sess else "followup_s", 20)),
                                     tail_guard=True,
@@ -1466,9 +1474,9 @@ class VoiceService:
             log("daemon turn error:", err)
             self.push("error", text=err[:300])
             if err == "busy":
-                self.speaker.say("One moment sir, I am still working on the last request.")
+                self.speaker.say("One moment boss, I am still working on the last request.")
             else:
-                self.speaker.say("Sorry sir, the agent daemon did not answer.")
+                self.speaker.say("Sorry boss, the agent daemon did not answer.")
         self.push("turn", text=text, reply=reply[:500], error=err)
         self.turn_active = False
         sess = bool(self.session and self.cfg.get("session", True))
@@ -1582,7 +1590,7 @@ def strip_wake(text):
 def done_match(text, phrases):
     """True when the words are only a sign-off: "I am done", "that's all, thank you", "goodbye"."""
     filler = {"ok", "okay", "alright", "alrighty", "so", "then", "well", "yes", "yeah", "hey", "kash",
-              "jarvis", "thank", "thanks", "you", "for", "now", "sir", "please", "and", "very", "much"}
+              "jarvis", "thank", "thanks", "you", "for", "now", "boss", "sir", "please", "and", "very", "much"}
 
     def norm(s):
         return re.sub(r"\s+", " ", re.sub(r"[^a-z' ]+", " ", str(s or "").lower())).strip()
