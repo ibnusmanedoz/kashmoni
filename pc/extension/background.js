@@ -51,11 +51,16 @@ function askFromNotification(tool, question) {
     chrome.notifications.onButtonClicked.addListener(onBtn);
     chrome.notifications.onClicked.addListener(onClick);
     chrome.notifications.create(id, {
-      type: "basic", iconUrl: "icon.png", requireInteraction: true, priority: 2,
+      type: "basic", iconUrl: chrome.runtime.getURL("icons/icon128.png"), requireInteraction: true, priority: 2,
       title: "Kash Moni wants to: " + String(tool).replace(/_/g, " "),
       message: String(question || "").slice(0, 180),
       buttons: [{ title: "Approve" }, { title: "Deny" }],
-    }, () => { if (chrome.runtime.lastError) finish(false); });
+    }, () => {
+      if (chrome.runtime.lastError) {
+        console.warn("km relay: approval notification failed: " + chrome.runtime.lastError.message);
+        finish(false);
+      }
+    });
   });
 }
 async function startBrowserRelay() {
