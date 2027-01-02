@@ -228,6 +228,12 @@ class Wave:
             self.voice_pid = find_voice_pid()
         if self.voice_pid:
             pct, rss, self.voice_prev = proc_usage(self.voice_pid, self.voice_prev, now)
+            if rss <= 0.0:                  # the voice service was restarted: look it up again
+                self.voice_pid = find_voice_pid()
+                self.voice_prev = None
+                pct, rss = 0.0, 0.0
+                if self.voice_pid:
+                    pct, rss, self.voice_prev = proc_usage(self.voice_pid, None, now)
             self.voice = (pct, rss)
         if self.stats_file:
             try:
