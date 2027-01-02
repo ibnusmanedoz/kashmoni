@@ -18,6 +18,7 @@ HTTP (127.0.0.1:<port>, header X-KM-Token or ?token=):
 Config: ~/.kashmoni/voice/config.json (created on first run).
 """
 import json
+import math
 import os
 import re
 import secrets
@@ -46,9 +47,15 @@ DEFAULTS = {
     "port": 8790,
     "wake_models": ["hey_jarvis_v0.1"],
     "wake_threshold": 0.4,
-    "wake_phrases": ["hey kash", "kash moni"],   # spoken ack phrases checked by a tiny Whisper model
-    "wake_whisper_model": "tiny.en",
+    "wake_phrases": ["hey kash", "kash moni"],   # spoken wake phrases, matched by sound not spelling
+    "wake_whisper_model": "",                    # "" = reuse the main whisper model (better on accents)
     "wake_window_s": 2.6,
+    "wake_loud_rms": 200,
+    "hum_remove": True,                           # notch out mains hum (100 Hz + 200 Hz) and rumble
+    "hum_hz": 100.0,
+    "wake_hi_min": 200,                          # quietest 900-3400 Hz rms that can be a wake phrase
+    "wake_cooldown": 2.5,                        # min seconds between wake whisper runs (window is 2.6 s)
+    "wake_snr": 2.5,                             # window peak must beat ambient noise by this factor                        # a window counts as speech when enough frames exceed it
     "awake_seconds": 8,          # after the hotkey, no wake word needed for a moment
     "whisper_model": "base.en",
     "whisper_dir": str(VOICE_ROOT / "models"),
@@ -246,10 +253,65 @@ class Speaker:
 
 
 # ------------------------------------------------------------------------ mic
+class Biquad:
+    """One 2nd-order IIR section, run sample by sample (keeps its state between frames)."""
+
+    def __init__(self, b, a):
+        self.b0, self.b1, self.b2 = b
+        self.a1, self.a2 = a
+        self.z1 = self.z2 = 0.0
+
+    def run(self, x):
+        b0, b1, b2, a1, a2 = self.b0, self.b1, self.b2, self.a1, self.a2
+        z1, z2 = self.z1, self.z2
+        out = np.empty(len(x), dtype=np.float32)
+        for i in range(len(x)):
+            v = float(x[i])
+            o = b0 * v + z1
+            z1 = b1 * v - a1 * o + z2
+            z2 = b2 * v - a2 * o
+            out[i] = o
+        self.z1, self.z2 = z1, z2
+        return out
+
+
+def hp_sec(f, fs, Q=0.707):
+    w0 = 2 * math.pi * f / fs
+    al = math.sin(w0) / (2 * Q)
+    c = math.cos(w0)
+    a0 = 1 + al
+    return Biquad(((1 + c) / 2 / a0, -(1 + c) / a0, (1 + c) / 2 / a0), (-2 * c / a0, (1 - al) / a0))
+
+
+def lp_sec(f, fs, Q=0.707):
+    w0 = 2 * math.pi * f / fs
+    al = math.sin(w0) / (2 * Q)
+    c = math.cos(w0)
+    a0 = 1 + al
+    return Biquad(((1 - c) / 2 / a0, (1 - c) / a0, (1 - c) / 2 / a0), (-2 * c / a0, (1 - al) / a0))
+
+
+def notch_sec(f, fs, Q=5.0):
+    w0 = 2 * math.pi * f / fs
+    al = math.sin(w0) / (2 * Q)
+    a0 = 1 + al
+    return Biquad((1 / a0, -2 * math.cos(w0) / a0, 1 / a0), (-2 * math.cos(w0) / a0, (1 - al) / a0))
+
+
+def hum_filter(fs, f0=100.0, hpf=200.0):
+    """Sections that remove mains hum (f0 and its 2nd harmonic) and rumble below the speech band."""
+    return [notch_sec(f0, fs), notch_sec(2 * f0, fs), hp_sec(hpf, fs), hp_sec(hpf, fs)]
+
+
 class Mic:
     def __init__(self, cfg):
         self.cfg = cfg
         self.proc = None
+        self.filters = (hum_filter(SR, float(cfg.get("hum_hz", 100.0)))
+                        if cfg.get("hum_remove", True) else [])
+        # 900-3400 Hz band: where speech is and where mic hum/noise is weakest (wake gate only)
+        self.hi_filters = [hp_sec(900.0, SR), lp_sec(3400.0, SR)]
+        self.hi_rms = 0.0
 
     def open(self):
         cmd = ["parec", "--raw", "--format=s16le", f"--rate={SR}", "--channels=1", "--latency-msec=40"]
@@ -268,7 +330,17 @@ class Mic:
             if not chunk:
                 return None
             buf += chunk
-        return np.frombuffer(buf, dtype=np.int16)
+        x = np.frombuffer(buf, dtype=np.int16)
+        if self.filters:
+            y = x.astype(np.float32)
+            for sec in self.filters:
+                y = sec.run(y)
+            x = np.clip(y, -32768, 32767).astype(np.int16)
+        h = x.astype(np.float32)
+        for sec in self.hi_filters:
+            h = sec.run(h)
+        self.hi_rms = float(np.sqrt(np.mean(h ** 2)))
+        return x
 
     def close(self):
         if self.proc:
@@ -311,11 +383,23 @@ class VoiceService:
         self.wake_whisper = None
         self.wake_buf = deque(maxlen=max(4, int(float(self.cfg["wake_window_s"]) * SR / FRAME)))
         self.wake_loud = deque(maxlen=self.wake_buf.maxlen)
-        self.phrase_re = phrase_regex(self.cfg.get("wake_phrases") or [])
+        self.wake_rms = deque(maxlen=self.wake_buf.maxlen)
+        self.mic_clipped_at = 0.0
+        self.mic_clipped_log = 0.0
+        self.mic_heal_at = 0.0
+        self.pkeys = phrase_keys(self.cfg.get("wake_phrases") or [])
         self.last_phrase_at = 0.0
+        self.mic_rms = 0.0
+        self.rms_hist = deque(maxlen=48)
+        self.amb_hist = deque(maxlen=250)   # ~20 s of frame rms, for the ambient noise level
+        self.amb_hi = deque(maxlen=250)     # same, for the 900-3400 Hz speech band
+        self.hi_win = deque(maxlen=self.wake_buf.maxlen)
+        self.wake_gate = 0.0
+        self.wake_heard = ""
+        self.wake_heard_at = 0.0
         threading.Thread(target=self._load_whisper, daemon=True).start()
         threading.Thread(target=self._load_wake, daemon=True).start()
-        if self.phrase_re is not None:
+        if self.pkeys:
             threading.Thread(target=self._load_wake_whisper, daemon=True).start()
 
     # ---- models
@@ -355,6 +439,12 @@ class VoiceService:
             log("wake model load failed:", e)
 
     def _load_wake_whisper(self):
+        name = str(self.cfg.get("wake_whisper_model") or "").strip()
+        if not name:                     # share the main model: no extra RAM, better on accents
+            self.whisper_ready.wait(180)
+            self.wake_whisper = self.whisper
+            log("wake phrases use the main whisper model" if self.wake_whisper else "wake whisper unavailable")
+            return
         try:
             from faster_whisper import WhisperModel
             t0 = time.time()
@@ -364,17 +454,42 @@ class VoiceService:
         except Exception as e:  # noqa: BLE001
             log("wake whisper load failed:", e)
 
-    def _phrase_wake_feed(self, frame):
+    def _phrase_wake_feed(self, frame, rms=None):
         """Watch the last few seconds of mic audio for a spoken wake phrase ("hey kash")."""
-        if self.wake_whisper is None or self.phrase_re is None:
+        if self.wake_whisper is None or not self.pkeys:
             return False
-        rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
+        rms = self.mic_rms if rms is None else rms
         self.wake_buf.append(frame)
-        self.wake_loud.append(rms > max(300.0, self.floor * 2.5))
+        self.wake_loud.append(rms > max(float(self.cfg["wake_loud_rms"]), self.floor * 2.0))
+        self.wake_rms.append(rms)
+        self.amb_hist.append(rms)
+        hi = self.mic.hi_rms
+        self.amb_hi.append(hi)
+        self.hi_win.append(hi)
         now = time.time()
-        if now - self.last_phrase_at < 1.0 or len(self.wake_buf) < self.wake_buf.maxlen:
+        if now - self.last_phrase_at < float(self.cfg.get("wake_cooldown", 2.5)) or len(self.wake_buf) < self.wake_buf.maxlen:
             return False
-        if sum(self.wake_loud) * FRAME / SR < 0.3:      # no speech in the window
+        med = sorted(self.wake_rms)[len(self.wake_rms) // 2]
+        if med > 12000:          # mic is saturating (stuck gain / loud hum): nothing to hear in here
+            self.mic_clipped_at = now
+            if now - self.mic_clipped_log > 60:
+                self.mic_clipped_log = now
+                log(f"mic is clipped (rms ~{int(med)}): skipping wake check - "
+                    "restart audio with: systemctl --user restart pipewire wireplumber")
+            if now - self.mic_heal_at > 300 and sum(1 for v in self.wake_rms if v > 12000) == len(self.wake_rms):
+                self.mic_heal_at = now
+                threading.Thread(target=_heal_audio, daemon=True).start()
+            return False
+        # hum, rumble and fan noise sit below ~900 Hz: gate whisper on the speech band only,
+        # and only when it is clearly above the ambient level of the last ~20 s
+        amb = sorted(self.amb_hi)[len(self.amb_hi) // 2] if len(self.amb_hi) >= 25 else 0.0
+        self.wake_gate = max(float(self.cfg.get("wake_hi_min", 200)), amb * float(self.cfg.get("wake_snr", 2.5)))
+        win = list(self.hi_win)
+        loud = [i for i, v in enumerate(win) if v >= self.wake_gate]
+        if len(loud) < 3:                              # under ~0.25 s above the noise: not a spoken phrase
+            return False
+        quiet = len(win) - 1 - loud[-1]                # frames since the speech dropped back to noise
+        if quiet < 2 or quiet > 8:                     # transcribe right after the phrase ends (not mid-word)
             return False
         self.last_phrase_at = now
         try:
@@ -385,9 +500,12 @@ class VoiceService:
         except Exception as e:  # noqa: BLE001
             log("wake whisper failed:", e)
             return False
-        if self.phrase_re and text and self.phrase_re.search(text.lower()):
-            log("phrase wake:", repr(text))
-            return True
+        if text:
+            self.wake_heard, self.wake_heard_at = text[:80], time.time()
+            if wake_match(text, self.pkeys):
+                log("phrase wake:", repr(text))
+                return True
+            log("wake heard:", repr(text))
         return False
 
     def set_state(self, s):
@@ -498,6 +616,9 @@ class VoiceService:
             if req is not None:
                 self._serve(req, frame)
                 continue
+            rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2)))
+            self.mic_rms = rms
+            self.rms_hist.append(round(rms))
             if busy:
                 self.wake_buf.clear()
                 self.wake_loud.clear()
@@ -516,7 +637,7 @@ class VoiceService:
             if score > self.wake_best:
                 self.wake_best = float(score)
                 self.wake_best_at = time.time()
-            phrase = self._phrase_wake_feed(frame)
+            phrase = self._phrase_wake_feed(frame, rms)
             hotkey = time.time() < self.awake_until and score < float(self.cfg["wake_threshold"]) and not phrase
             if score >= float(self.cfg["wake_threshold"]) or phrase or hotkey:
                 self.wake_buf.clear()
@@ -566,6 +687,7 @@ class VoiceService:
                 for attempt in range(3):
                     if attempt and time.time() > deadline:
                         break
+                    self.set_state("confirm")
                     self.speaker.say(q if attempt == 0 else "Please answer yes or no. " + q, wait=True)
                     self.drain_mic(0.45)
                     self.set_state("listening")
@@ -698,25 +820,64 @@ YES_WORDS = {"yes", "yeah", "yep", "yup", "ya", "ok", "okay", "sure", "correct",
 NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "negative", "never", "not"}
 
 
-# words Whisper / the mic are likely to write instead of the right one
-_WAKE_CONFUSE = {
-    "hey": ["hey", "hay", "hi", "hei", "ok", "okay", "a", "air"],
-    "kash": ["kash", "cash", "cache", "catch", "katch", "kosh", "kush", "kass", "cush", "katch"],
-    "moni": ["moni", "money", "monie", "monny", "manny", "monie"],
-}
+# --- wake phrase matching by sound, not spelling -------------------------
+# Whisper writes "Hey Kash" as "Hey cash", "hey catch", "Hey coach", "hey kosh" ... so
+# phrases are compared as consonant skeletons ("kash"/"cash"/"catch"/"coach" -> "ksh").
+_VOWELS = set("aeiouy")
+_LEAD_ALIASES = {"h": {"h", "he", "hi", "ho", "ha", "hey", "hay", "a", "o", "oh", "ok", "okay", "yo", "y"}}
 
 
-def phrase_regex(phrases):
-    """Turn ["hey kash", "kash moni"] into one loose regex (word confusions allowed)."""
-    pats = []
-    for ph in phrases or []:
-        words = re.findall(r"[a-z']+", str(ph).lower())
-        if not words:
+def _heal_audio():
+    """A stuck, saturating mic path is fixed by restarting the audio server."""
+    log("mic clipped for a while: restarting pipewire + wireplumber")
+    try:
+        subprocess.run(["systemctl", "--user", "restart", "pipewire", "wireplumber"],
+                       timeout=40, capture_output=True)
+    except Exception as e:  # noqa: BLE001
+        log("audio restart failed:", e)
+
+
+def wake_key(word):
+    w = re.sub(r"[^a-z]", "", str(word).lower())
+    if not w:
+        return ""
+    w = (w.replace("tch", "S").replace("ch", "S").replace("sh", "S")   # S = the "sh" sound
+          .replace("ph", "f").replace("ck", "k").replace("qu", "k")
+          .replace("th", "t").replace("dg", "j").replace("c", "k").replace("q", "k")
+          .replace("z", "s").replace("x", "ks").replace("v", "f"))
+    out = ""
+    for ch in w:
+        if ch in _VOWELS:
+            if not out:
+                out += ch
             continue
-        pats.append(r"\s+".join("(?:" + "|".join(_WAKE_CONFUSE.get(w, [w])) + ")" for w in words))
-    if not pats:
-        return None
-    return re.compile(r"\b(?:" + "|".join(pats) + r")\b")
+        if out[-1:] != ch:
+            out += ch
+    return out
+
+
+def phrase_keys(phrases):
+    keys = []
+    for ph in phrases or []:
+        ws = [wake_key(w) for w in re.findall(r"[a-z']+", str(ph).lower())]
+        ws = [w for w in ws if w]
+        if ws:
+            keys.append(ws)
+    return keys
+
+
+def wake_match(text, pkeys):
+    """True when the transcript contains one of the wake phrases (sound-alike words allowed)."""
+    keys = [wake_key(w) for w in re.findall(r"[a-z']+", str(text or "").lower())]
+    keys = [k for k in keys if k]
+    for ph in pkeys:
+        n = len(ph)
+        for i in range(0, len(keys) - n + 1):
+            lead = keys[i]
+            alts = _LEAD_ALIASES.get(ph[0], {ph[0]}) | {ph[0]}
+            if lead in alts and keys[i + 1:i + n] == ph[1:]:
+                return True
+    return False
 
 
 def yes_no(text):
@@ -776,6 +937,10 @@ class Handler(BaseHTTPRequestHandler):
                                "wake_models": s.cfg["wake_models"], "speaking": s.speaker.speaking,
                                "voice": Path(s.cfg["voice_model"]).name, "floor": round(s.floor),
                                "wake_score": round(s.wake_score, 3), "wake_best": round(s.wake_best, 3),
+                               "mic_rms": round(s.mic_rms), "levels": list(s.rms_hist),
+                               "wake_heard": s.wake_heard, "wake_gate": round(s.wake_gate),
+                               "mic_clipped": bool(s.mic_clipped_at and time.time() - s.mic_clipped_at < 30),
+                               "wake_heard_age": round(time.time() - s.wake_heard_at, 1) if s.wake_heard_at else None,
                                "wake_best_age": round(time.time() - s.wake_best_at, 1) if s.wake_best_at else None,
                                "piper_error": s.speaker.load_error})
         if path == "/events":

@@ -16,8 +16,19 @@ for b in parec paplay; do
   command -v "$b" >/dev/null || { echo "missing $b (install pulseaudio-utils)" >&2; exit 1; }
 done
 
-mkdir -p "$DEST" "$UNIT_DIR"
+mkdir -p "$DEST" "$UNIT_DIR" "$HOME/.config/autostart"
 install -m 0755 "$HERE/km_voice.py" "$DEST/km_voice.py"
+# The always-on-top waveform pill (stdlib tkinter, runs with the *system* python3).
+install -m 0755 "$HERE/km_wave.py" "$DEST/km_wave.py"
+cat > "$HOME/.config/autostart/kashmoni-wave.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Kash Moni voice waveform
+Comment=Small waveform pill that animates only while the assistant listens, thinks, speaks or asks
+Exec=python3 $DEST/km_wave.py
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
 
 # First run writes the default config + token; keep an existing config.
 if [ ! -f "$DEST/config.json" ]; then
