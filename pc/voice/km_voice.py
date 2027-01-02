@@ -70,8 +70,11 @@ DEFAULTS = {
     "followup": True,            # after an answer keep listening: just carry on talking, no "hey jarvis" again
     "followup_s": 12,            # how long to wait for the next sentence before it goes back to sleep
     "followup_max": 8,           # most follow-up turns in a row without the wake word
-    "followup_min_level": 0.04,  # follow-up speech quieter than this is treated as silence/noise
+    "followup_min_level": 0.010,  # follow-up speech quieter than this is treated as silence/noise
     "followup_guard_s": 1.5,     # only this long after the answer can a short blip be our own echo tail
+    "followup_guard_max_s": 0.7,     # ... and only blips this short: a real reply ("yes", 1 s) is never dropped
+    "followup_guard_voiced_s": 0.25,  # ... that hold less than this much voiced audio (clicks, chime echo)
+    "followup_noise_voiced_s": 0.15,  # ANY capture with less voiced audio than this is noise, not a reply
     "followup_chime": True,       # short chime when the mic goes live again after an answer ("your turn")
     "followup_chime_gap_s": 0.2,  # mic audio dropped after the chime so it is not heard as speech
     # voice mode = an open conversation, like chatting with the assistant in the side panel: it keeps the
@@ -92,7 +95,8 @@ DEFAULTS = {
     "whisper_model": "base.en",
     "whisper_dir": str(VOICE_ROOT / "models"),
     "voice_model": str(VOICE_ROOT / "voices" / "en_GB-alan-medium.onnx"),
-    "vad_min_rms": 520,
+    "vad_min_rms": 240,          # a quiet talker peaks around 500-600 rms: 520 meant only his loudest
+                                 # frames counted, so his reply was thrown away as a blip (2027-01-02)
     "vad_factor": 2.0,
     "silence_s": 0.8,
     "max_s": 15,
@@ -650,6 +654,7 @@ class VoiceService:
         self.state = "starting"
         self.awake_until = 0.0
         self.floor = 260.0
+        self.floor_hist = deque(maxlen=250)   # ~20 s of idle-loop frame rms, for the ambient floor
         self.wake_score = 0.0
         self.wake_best = 0.0
         self.wake_best_at = 0.0
@@ -867,16 +872,32 @@ class VoiceService:
             else:
                 time.sleep(min(left, 0.05))
 
+    def _floor_update(self, rms):
+        """Ambient noise floor = a low percentile of the last ~20 s of frame rms.
+        It used to be an EWMA that only moved inside record(): it sat at its 260 start value, and once
+        it did move it drifted up with every loud moment (our own voice, a door, the fan), so the speech
+        threshold floor*vad_factor ended up above Kash's quiet voice and his replies were ignored."""
+        self.floor_hist.append(rms)
+        if len(self.floor_hist) >= 25:
+            self.floor = max(80.0, min(1500.0, float(np.percentile(self.floor_hist, 20))))
+
     def record(self, first=None, max_s=None, silence_s=None, wait_start_s=None, min_speech_s=0.25, tail_guard=False,
-               tail_guard_for=None):
+               tail_guard_for=None, guard_s=None, guard_voiced_s=None, noise_voiced_s=0.0):
         # tail_guard: right after the wake word the mic still holds the tail of "hey jarvis". A short blip that
         # ends in silence within the first moments is that tail, not the command: drop it and keep listening
         # instead of closing the capture (that was why "hey jarvis" chimed and then went straight back to sleep).
+        # guard_s / guard_voiced_s override how short and how quiet such a blip must be (follow-up replies are
+        # real speech even when they are short: see the followup branch of _serve).
+        # noise_voiced_s: any capture holding less voiced audio than this is noise (clicks, our own chime echo)
+        # no matter when it happened - drop it and keep listening.
         max_s = max_s or self.cfg["max_s"]
         silence_s = silence_s or self.cfg["silence_s"]
         wait_start_s = wait_start_s or self.cfg["wait_start_s"]
-        guard_s = float(self.cfg.get("tail_guard_s", 1.8))
-        guard_voiced_s = float(self.cfg.get("tail_min_voiced_s", 0.6))
+        if guard_s is None:
+            guard_s = float(self.cfg.get("tail_guard_s", 1.8))
+        if guard_voiced_s is None:
+            guard_voiced_s = float(self.cfg.get("tail_min_voiced_s", 0.6))
+        noise_voiced_s = float(noise_voiced_s or 0.0)
         blips = 0
         t_call = time.time()  # tail_guard_for counts from here (a blip later on is real speech: "stop", "yes")
         if tail_guard and tail_guard_for is None:
@@ -906,7 +927,7 @@ class VoiceService:
                     voiced = FRAME / SR
                     prev.clear()
                 else:
-                    self.floor = max(80.0, min(1500.0, 0.97 * self.floor + 0.03 * rms))
+                    self._floor_update(rms)
                     prev.append(f)
                     if now - t0 > wait_start_s:
                         return np.zeros(0, dtype=np.int16)
@@ -921,6 +942,17 @@ class VoiceService:
                 if dur >= max_s:
                     break
                 if silent >= silence_s:
+                    if noise_voiced_s > 0.0 and voiced < noise_voiced_s:
+                        # too little voice in it to be a reply: a click, a bump, our own chime echo.
+                        # drop it and keep listening (t0 and the blip count stay, so the wait still times out)
+                        log(f"noise blip {dur:.2f}s (voiced {voiced:.2f}s) - still listening")
+                        frames = []
+                        started = False
+                        silent = 0.0
+                        voiced = 0.0
+                        prev.clear()
+                        f = None
+                        continue
                     if (tail_guard and blips < 3 and dur <= guard_s and voiced < guard_voiced_s
                             and (tail_guard_for is None or time.time() - t_call <= tail_guard_for)):
                         blips += 1
@@ -980,6 +1012,8 @@ class VoiceService:
             if busy:
                 self._barge_check(frame, rms)
                 continue
+            # Track the room's ambient level all the time, not only inside record().
+            self._floor_update(rms)
             self.recent.append(frame)
             score = 0.0
             if self.oww is not None:
@@ -1261,10 +1295,15 @@ class VoiceService:
                     self.drain_mic(float(self.cfg.get("followup_chime_gap_s", 0.2)))
                 audio = self.record(max_s=self.cfg["max_s"], silence_s=self.cfg["silence_s"],
                                     wait_start_s=float(self.cfg.get("session_wait_s" if sess else "followup_s", 20)),
+                                    # short quiet blips right after the chime are its echo, not a reply;
+                                    # a real answer ("yes", a full sentence) is kept (2027-01-02)
                                     tail_guard=True,
-                                    tail_guard_for=float(self.cfg.get("followup_guard_s", 1.5)))
+                                    tail_guard_for=float(self.cfg.get("followup_guard_s", 1.5)),
+                                    guard_s=float(self.cfg.get("followup_guard_max_s", 0.7)),
+                                    guard_voiced_s=float(self.cfg.get("followup_guard_voiced_s", 0.25)),
+                                    noise_voiced_s=float(self.cfg.get("followup_noise_voiced_s", 0.15)))
                 raw = self.transcribe(audio) if len(audio) else ""
-                if raw and speech_level(audio) < float(self.cfg.get("followup_min_level", 0.04)):
+                if raw and speech_level(audio) < float(self.cfg.get("followup_min_level", 0.010)):
                     log(f"followup: too quiet (level {speech_level(audio):.3f}), ignoring {raw!r}")
                     raw = ""
                 text = strip_wake(raw) if raw else ""
@@ -1677,6 +1716,8 @@ class Handler(BaseHTTPRequestHandler):
                                "whisper_model": s.cfg["whisper_model"], "wake": s.oww is not None,
                                "wake_models": s.cfg["wake_models"], "speaking": s.speaker.speaking,
                                "voice": Path(s.cfg["voice_model"]).name, "floor": round(s.floor),
+                               "vad_thr": round(max(float(s.cfg["vad_min_rms"]),
+                                                    s.floor * float(s.cfg["vad_factor"]))),
                                "wake_score": round(s.wake_score, 3), "wake_best": round(s.wake_best, 3),
                                "mic_rms": round(s.mic_rms), "levels": list(s.rms_hist),
                                "wake_heard": s.wake_heard, "wake_gate": round(s.wake_gate),
