@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Kash Moni voice waveform - a small always-on-top pill that shows what the voice
-service (km_voice.py on :8790) is doing.
+"""Kash Moni voice waveform - a full-screen overlay (click-through) that shows what the
+voice service (km_voice.py on :8790) is doing.
 
-  idle                          -> a still, dim line (NO redraws, ~0% CPU)
-  listening / thinking / speaking / asking permission -> animated waveform, max 30 fps
+  idle                          -> fully transparent (alpha 0) and no redraws, ~0% CPU
+  listening / thinking / speaking / asking permission -> the screen dims and a wide
+                                   waveform draws across the middle, max 30 fps
 
-It also prints its own + the voice service's CPU and RAM in the corner, so the
-cost of the animation is visible. Stdlib only (tkinter + urllib): run it with the
-system python3, not the whisper venv.
+Mouse clicks pass straight through it (empty X input shape), so the desktop and other
+windows stay usable while it is up. It also prints its own + the voice service's CPU
+and RAM in the bottom-left corner, so the cost of the animation is visible.
+Stdlib + python-xlib (optional, for click-through): run it with the system python3,
+not the whisper venv.
 
-Usage:  python3 km_wave.py [--stats-file PATH] [--no-window]
+Usage:  python3 km_wave.py [--stats-file PATH]
+Stop:   helper Settings > Voice overlay off, or: pkill -f km_wave.py
+Exit:   right-click / drag no longer work on purpose (the overlay is click-through), so
+        it is dismissed by stopping it or turning off its autostart entry.
 """
 import json
 import math
@@ -31,8 +37,9 @@ POLL_ANIM_MS = 150            # how often /status is read while animating
 POLL_IDLE_MS = 600            # ... and while idle (just to notice the next wake)
 IDLE_HIDE_S = 4.0             # fade to the still frame after this long in idle
 
-W, H = 340, 78                # pill size
-BARS = 30
+W, H = 340, 78                # (kept for the no-window fallback) pill size
+BARS = 44
+ALPHA = 0.90                  # overlay opacity while the voice is busy (0 = invisible)
 COLS = {                      # bar colour per state
     "idle": "#3a4a5c", "starting": "#3a4a5c",
     "listening": "#3fd0c9", "thinking": "#7b8cff",
@@ -73,6 +80,38 @@ def find_voice_pid():
     return None
 
 
+def click_through(*win_ids):
+    """Give the X windows an empty input shape so the mouse clicks pass through them."""
+    ok = False
+    try:
+        from Xlib import display
+        from Xlib.ext import shape
+        d = display.Display()
+        screen_root = d.screen().root.id
+        for wid in win_ids:
+            if not wid:
+                continue
+            try:
+                # Tk's winfo_id is the inner window; the real top-level frame is its parent,
+                # so clear the input shape on the whole chain up to (not incl.) the X root.
+                w = d.create_resource_object("window", wid)
+                for _ in range(6):
+                    w.shape_rectangles(shape.SO.Set, shape.SK.Input, 0, 0, 0, [])
+                    ok = True
+                    tree = w.query_tree()
+                    p = tree.parent if tree else None
+                    if p is None or p.id == screen_root or p.id == w.id:
+                        break
+                    w = p
+            except Exception:
+                pass
+        d.sync()
+        d.close()
+    except Exception:
+        ok = False
+    return ok
+
+
 def fetch_status(timeout=0.8):
     try:
         req = urllib.request.Request(URL + "/status", headers={"X-KM-Token": TOKEN})
@@ -105,33 +144,57 @@ class Wave:
         self.voice = (0.0, 0.0)
         self.next_stats = 0.0
         self.prev_state_for_stats = None
+        self.click_tried = False
+        self.alpha = 0.0
 
         root.title("Kash Moni voice")
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        try:
-            root.attributes("-alpha", 0.93)
-        except Exception:
-            pass
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
-        x, y = sw - W - 24, sh - H - 56
-        root.geometry(f"{W}x{H}+{x}+{y}")
+        self.sw, self.sh = sw, sh
+        self.alpha = 0.0
+        try:
+            root.attributes("-alpha", 0.0)          # hidden until the voice is busy
+        except Exception:
+            pass
+        root.geometry(f"{sw}x{sh}+0+0")             # the whole screen
         root.configure(bg=BG)
-        self.cv = tk.Canvas(root, width=W, height=H, bg=BG, highlightthickness=0)
+        self.cv = tk.Canvas(root, width=sw, height=sh, bg=BG, highlightthickness=0)
         self.cv.pack()
         self.bar_ids = [self.cv.create_rectangle(0, 0, 0, 0, fill=COLS["idle"], width=0) for _ in range(BARS)]
-        self.txt = self.cv.create_text(10, H - 12, anchor="w", fill=TEXT,
-                                       font=("DejaVu Sans Mono", 8), text="")
-        self.state_txt = self.cv.create_text(W - 10, 12, anchor="e", fill=TEXT,
-                                             font=("DejaVu Sans Mono", 8), text="idle")
-        for w in (self.cv,):
-            w.bind("<ButtonPress-1>", self.drag_start)
-            w.bind("<B1-Motion>", self.drag_move)
-            w.bind("<Button-3>", lambda e: self.root.destroy())
+        self.txt = self.cv.create_text(28, sh - 26, anchor="w", fill=TEXT,
+                                       font=("DejaVu Sans Mono", 11), text="")
+        self.state_txt = self.cv.create_text(sw // 2, int(sh * 0.5 - sh * 0.17 - 54), anchor="center", fill=TEXT,
+                                             font=("DejaVu Sans Mono", 18, "bold"), text="idle")
+        self.cv.bind("<ButtonPress-1>", self.drag_start)
+        self.cv.bind("<B1-Motion>", self.drag_move)
         self.drag = (0, 0)
         self.draw(force=True)
+        root.update_idletasks()
+        root.after(150, self.apply_click_through)
+        root.bind("<Map>", lambda e: root.after(60, self.apply_click_through))
         self.root.after(50, self.tick)
+
+    def set_alpha(self, v):
+        """Tk only honours -alpha once the window is mapped, so call this after Map."""
+        self.alpha = max(0.0, min(1.0, v))
+        try:
+            self.root.attributes("-alpha", round(self.alpha, 3))
+        except Exception:
+            pass
+
+    def apply_click_through(self):
+        """Let every click fall through to the window underneath (the overlay takes no input)."""
+        if self.click_tried:
+            return
+        self.click_tried = True
+        try:
+            ids = [self.root.winfo_id()] + [c.winfo_id() for c in self.root.winfo_children()]
+            click_through(*ids)
+        except Exception:
+            pass
+        self.set_alpha(self.alpha)          # re-apply: the initial pre-map value is ignored by Tk
 
     # -- window drag
     def drag_start(self, e):
@@ -213,16 +276,18 @@ class Wave:
 
     def draw(self, force=False):
         col = COLS.get(self.state, COLS["idle"])
-        cy = 34
-        maxh = 24
-        gap = (W - 30) / BARS
-        bw = max(2.0, gap * 0.55)
+        sw, sh = self.sw, self.sh
+        cy = sh // 2
+        maxh = sh * 0.17                       # the waveform is a third of the screen tall
+        margin = sw * 0.05
+        gap = (sw - 2 * margin) / BARS
+        bw = max(4.0, gap * 0.55)
         for i, b in enumerate(self.bars):
             h = 1.5 + maxh * min(1.0, b)
-            x0 = 15 + i * gap
+            x0 = margin + i * gap
             self.cv.coords(self.bar_ids[i], x0, cy - h, x0 + bw, cy + h)
             self.cv.itemconfig(self.bar_ids[i], fill=col)
-        self.cv.itemconfig(self.state_txt, text=self.state, fill=col if self.state != "idle" else TEXT)
+        self.cv.itemconfig(self.state_txt, text=self.state.upper(), fill=col if self.state != "idle" else TEXT)
         self.cv.itemconfig(self.txt, text=f"wave {self.me[0]:.1f}% {self.me[1]:.0f}MB | voice {self.voice[0]:.1f}% {self.voice[1]:.0f}MB")
 
     # -- loop
@@ -230,7 +295,8 @@ class Wave:
         now = time.time()
         if now >= self.next_poll:
             self.poll(now)
-        if self.active():
+        busy = self.active()
+        if busy:
             if now - self.last_frame >= 1.0 / FPS - 0.002:      # the 30 fps cap
                 dt = min(0.2, now - (self.last_anim or now))
                 self.last_anim = now
@@ -245,7 +311,13 @@ class Wave:
                 self.draw(force=True)
             self.stats(now)
             delay = POLL_IDLE_MS
-        self.animating = self.active()
+        # fade the whole overlay in while busy and out again to invisible when idle
+        target = ALPHA if busy else 0.0
+        if abs(self.alpha - target) > 0.004:
+            a = self.alpha + (target - self.alpha) * 0.35
+            self.set_alpha(target if abs(a - target) <= 0.004 else a)
+            delay = min(delay, 20)
+        self.animating = busy
         self.root.after(delay, self.tick)
 
 

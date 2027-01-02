@@ -48,6 +48,8 @@ DEFAULTS = {
     "wake_models": ["hey_jarvis_v0.1"],
     "wake_threshold": 0.4,
     "wake_phrases": ["hey kash", "kash moni"],   # spoken wake phrases, matched by sound not spelling
+    "wake_hotwords": True,                        # bias the wake transcribe towards the phrases ("Hey Kash" not "Hey gosh")
+    "wake_min_logprob": -1.1,                     # a matching phrase this unsure is ignored (stops hotword false wakes)
     "wake_whisper_model": "",                    # "" = reuse the main whisper model (better on accents)
     "wake_window_s": 2.6,
     "wake_loud_rms": 200,
@@ -388,6 +390,12 @@ class VoiceService:
         self.mic_clipped_log = 0.0
         self.mic_heal_at = 0.0
         self.pkeys = phrase_keys(self.cfg.get("wake_phrases") or [])
+        # whisper spells "hey kash" as "hey gosh" / "hey gus" / "hey john": nudge it with the phrases
+        self.wake_hot = ""
+        if self.cfg.get("wake_hotwords", True):
+            self.wake_hot = ", ".join(" ".join(w.capitalize() for w in str(p).split())
+                                      for p in (self.cfg.get("wake_phrases") or []) if str(p).strip())
+        self.wake_logprob = 0.0
         self.last_phrase_at = 0.0
         self.mic_rms = 0.0
         self.rms_hist = deque(maxlen=48)
@@ -494,18 +502,25 @@ class VoiceService:
         self.last_phrase_at = now
         try:
             x = np.concatenate(list(self.wake_buf)).astype(np.float32) / 32768.0
+            kw = {"hotwords": self.wake_hot} if self.wake_hot else {}
             segs, _ = self.wake_whisper.transcribe(x, language="en", beam_size=1, vad_filter=False,
-                                                   condition_on_previous_text=False, without_timestamps=True)
+                                                   condition_on_previous_text=False, without_timestamps=True, **kw)
+            segs = list(segs)
             text = " ".join(sg.text.strip() for sg in segs).strip()
+            lp = [getattr(sg, "avg_logprob", 0.0) for sg in segs]
+            self.wake_logprob = round(min(lp), 3) if lp else 0.0
         except Exception as e:  # noqa: BLE001
             log("wake whisper failed:", e)
             return False
         if text:
             self.wake_heard, self.wake_heard_at = text[:80], time.time()
             if wake_match(text, self.pkeys):
-                log("phrase wake:", repr(text))
+                if self.wake_logprob < float(self.cfg.get("wake_min_logprob", -1.1)):
+                    log("phrase wake rejected (unsure):", repr(text), self.wake_logprob)
+                    return False
+                log("phrase wake:", repr(text), self.wake_logprob)
                 return True
-            log("wake heard:", repr(text))
+            log("wake heard:", repr(text), self.wake_logprob)
         return False
 
     def set_state(self, s):
@@ -825,6 +840,8 @@ NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "negative", 
 # phrases are compared as consonant skeletons ("kash"/"cash"/"catch"/"coach" -> "ksh").
 _VOWELS = set("aeiouy")
 _LEAD_ALIASES = {"h": {"h", "he", "hi", "ho", "ha", "hey", "hay", "a", "o", "oh", "ok", "okay", "yo", "y"}}
+# which consonant Whisper may hear instead of the first sound of the name ("hey gosh" for "hey kash")
+_FIRST_CONFUSE = {"k": {"g", "j"}, "g": {"k", "j"}, "j": {"k", "g"}, "t": {"k", "d"}, "d": {"t", "g"}, "p": {"b"}, "b": {"p"}}
 
 
 def _heal_audio():
@@ -877,7 +894,24 @@ def wake_match(text, pkeys):
             alts = _LEAD_ALIASES.get(ph[0], {ph[0]}) | {ph[0]}
             if lead in alts and keys[i + 1:i + n] == ph[1:]:
                 return True
+            # the name is heard with the wrong first sound now and then ("hey gosh", "hey gus", "hey josh")
+            if lead in alts and n >= 2 and _skel_near(keys[i + 1:i + n], ph[1:]):
+                return True
     return False
+
+
+def _skel_near(got, want):
+    """Same consonant skeleton except the first sound of the last word (kash <-> gosh/gus/josh)."""
+    if len(got) != len(want) or not got:
+        return False
+    if got[:-1] != want[:-1]:
+        return False
+    a, b = got[-1], want[-1]
+    if not a or not b or a == b:
+        return False
+    if a[1:].replace("s", "S") != b[1:].replace("s", "S"):   # the rest of the word must still sound the same (sh -> S)
+        return False
+    return a[0] in _FIRST_CONFUSE.get(b[0], set())
 
 
 def yes_no(text):
