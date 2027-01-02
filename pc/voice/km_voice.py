@@ -157,6 +157,27 @@ def chime(sr=22050):
     return out
 
 
+def error_beeps(sr=22050, beeps=4):
+    """Several low, harsh beeps as raw s16le bytes: "that voice may not give orders".
+
+    Deliberately falling in pitch and louder than the friendly wake chime so it is never
+    mistaken for "I am listening".
+    """
+    out = b""
+    for i in range(int(beeps)):
+        freq = (233.0, 207.0, 185.0, 165.0)[i % 4]
+        ms = 130 if i < int(beeps) - 1 else 190
+        gap = 90
+        n = int(sr * ms / 1000)
+        t = np.arange(n) / sr
+        w = np.sin(2 * np.pi * freq * t)
+        tone = 0.55 * np.sign(w) + 0.45 * w          # buzzy, like a harsh "denied" tone
+        fade = np.minimum(1.0, np.minimum(t, t[::-1]) * sr / 90)
+        out += (tone * fade * 0.30 * 32767).astype(np.int16).tobytes()
+        out += np.zeros(int(sr * gap / 1000), dtype=np.int16).tobytes()
+    return out
+
+
 # --------------------------------------------------------------------- events
 class Events:
     def __init__(self, keep=200):
@@ -222,6 +243,16 @@ class Speaker:
             self.cv.notify()
         if wait:
             job["done"].wait(5)
+        return job
+
+    def error_beeps(self, times=1):
+        """Wrong voice refused: queue the harsh error beeps (non-blocking)."""
+        job = {"text": "", "done": threading.Event(), "secs": 0.0, "error": None,
+               "chime": False, "beeps": max(1, int(times))}
+        log(f"error beeps: wrong voice refused ({job['beeps']} x 4 beeps)")
+        with self.cv:
+            self.q.append(job)
+            self.cv.notify()
         return job
 
     def _play_raw(self, data, rate):
@@ -330,6 +361,8 @@ class Speaker:
             try:
                 if job["chime"]:
                     self._play_raw(chime(), 22050)
+                for _ in range(int(job.get("beeps") or 0)):
+                    self._play_raw(error_beeps(), 22050)
                 if job["text"]:
                     clean = speakable(job["text"])
                     if clean:
@@ -1057,6 +1090,10 @@ class VoiceService:
         if sc < thr:
             log(f"voiceprint: rejected {why} (score {sc:.2f} < {thr})")
             self.push("voiceprint", score=round(sc, 3), ok=False)
+            try:
+                self.speaker.error_beeps()
+            except Exception as e:  # noqa: BLE001
+                log("error beeps failed:", e)
             return False
         log(f"voiceprint: ok {why} (score {sc:.2f} >= {thr})")
         return True
@@ -1175,7 +1212,7 @@ class VoiceService:
                 q = str(req.kw.get("question") or "Kash needs your approval.")
                 code = re.findall(r"[a-z]+", str(req.kw.get("code") or "").lower())
                 want = ["approve"] + code
-                ans, text, why = False, "", "no answer"
+                ans, text, why = False, "", ""
                 self.in_confirm = True
                 try:
                     self.set_state("confirm")
@@ -1231,6 +1268,8 @@ class VoiceService:
                                 ans, why = True, "ok"
                 finally:
                     self.in_confirm = False
+                if not why:
+                    why = "no answer"
                 log(f"approve: {q[:70]!r} code={' '.join(code)} heard {text!r} -> {ans} ({why})")
                 req.result = {"answer": ans, "text": text, "reason": why}
                 self.push("approve", question=q, heard=text, answer=ans, reason=why)
