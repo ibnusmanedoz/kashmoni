@@ -76,14 +76,27 @@ Terminal=false
 Categories=Utility;AudioVideo;
 StartupNotify=true
 EOF
-cat > "$HOME/.config/autostart/kashmoni-wave.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Kash Moni voice waveform
-Comment=Small waveform pill that animates only while the assistant listens, thinks, speaks or asks
-Exec=python3 $DEST/km_wave.py
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
+# The waveform overlay runs as its own user service so it survives crashes and is
+# started at boot (an XDG autostart entry only ran once per desktop login).
+rm -f "$HOME/.config/autostart/kashmoni-wave.desktop"
+cat > "$UNIT_DIR/kashmoni-wave.service" <<EOF
+[Unit]
+Description=Kash Moni voice waveform overlay (full-screen, click-through, only visible while the voice service is busy)
+After=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=$DEST
+ExecStart=/usr/bin/python3 $DEST/km_wave.py
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%t/gdm/Xauthority
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=default.target
 EOF
 
 # First run writes the default config + token; keep an existing config.
@@ -125,6 +138,10 @@ EOF
 systemctl --user daemon-reload
 systemctl --user enable kashmoni-voice.service >/dev/null
 systemctl --user restart kashmoni-voice.service
+# Voice waveform overlay: stopped first so the new unit file always takes effect.
+pkill -f "[k]m_wave.py" 2>/dev/null || true
+systemctl --user enable kashmoni-wave.service >/dev/null
+systemctl --user restart kashmoni-wave.service || echo "warning: kashmoni-wave.service did not start (no display session?)"
 sleep 4
 systemctl --user --no-pager --lines=8 status kashmoni-voice.service || true
 echo "logs: journalctl --user -u kashmoni-voice -f"
