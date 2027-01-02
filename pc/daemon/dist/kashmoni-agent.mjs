@@ -1777,7 +1777,6 @@ function loadExtChats() {
 }
 async function localTool(name, args) {
   args = args || {};
-  if (name === "create_3d_model") return "Error: 3D models can't be shown in a voice session. Tell the user to ask for it in the Kash Moni side panel.";
   settings.memories = settings.memories || [];
   if (name === "remember") {
     const t = String(args.text || "").trim().slice(0, 500);
@@ -1842,7 +1841,18 @@ async function daemonRunTool(name, args, ctx) {
     if (relayReady()) return browserRelay(name, args);
     return "Error: The browser tools need the Kash Moni side panel open in Brave (its icon in the toolbar). Tell the user to open it and ask again, or use web_search / fetch_url instead.";
   }
-  if (name === "generate_image" || name === "create_3d_model") return { error: "Image and 3D generation are not available in voice sessions; ask the user to use the Kash Moni side panel." };
+  if (name === "create_3d_model") return "Error: a 3D model viewer needs a screen, so it can't be shown in a voice session. Tell the user to ask for it in the Kash Moni side panel.";
+  if (name === "generate_image") {
+    const a = { ...args || {} };
+    if (!a.save_path) {
+      const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[-:T]/g, "").slice(0, 14);
+      const slug = String(a.prompt || "image").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "image";
+      a.save_path = `images/${slug}-${stamp}.png`;
+    }
+    const out = await runTool(name, a, ctx);
+    const text = out && typeof out === "object" ? out.text : String(out);
+    return `${text} Tell the user where it was saved (a voice session has no screen, so say they can open that file in the workspace or ask for it in the Kash Moni side panel).`;
+  }
   return runTool(name, args, ctx);
 }
 var PLATFORM_INTRO = "You run as Kash Moni's local voice daemon on the user's Linux computer: the user talks to you through a microphone and your reply is read aloud. Keep replies short, plain and speakable - no markdown, no lists, no tables, no code unless asked. Say numbers and dates the way a person would.";

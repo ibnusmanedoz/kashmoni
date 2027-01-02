@@ -57,6 +57,8 @@ DEFAULTS = {
     "hum_hz": 100.0,
     "wake_hi_min": 200,                          # quietest 900-3400 Hz rms that can be a wake phrase
     "wake_cooldown": 2.5,                        # min seconds between wake whisper runs (window is 2.6 s)
+    "wake_verify": True,                          # oww wake must also be heard as a name ("jarvis"/"kash") by whisper
+    "wake_verify_above": 0.92,                    # ... unless oww is this sure of itself
     "wake_snr": 2.5,                             # window peak must beat ambient noise by this factor                        # a window counts as speech when enough frames exceed it
     "awake_seconds": 8,          # after the hotkey, no wake word needed for a moment
     "whisper_model": "base.en",
@@ -390,6 +392,8 @@ class VoiceService:
         self.mic_clipped_log = 0.0
         self.mic_heal_at = 0.0
         self.pkeys = phrase_keys(self.cfg.get("wake_phrases") or [])
+        # names that count as a wake when the oww model fires (it also fires on "hey jonny", "hey travis"...)
+        self.vkeys = phrase_keys(list(self.cfg.get("wake_phrases") or []) + ["jarvis", "hey jarvis", "hey kash", "kash"])
         # whisper spells "hey kash" as "hey gosh" / "hey gus" / "hey john": nudge it with the phrases
         self.wake_hot = ""
         if self.cfg.get("wake_hotwords", True):
@@ -402,6 +406,7 @@ class VoiceService:
         self.amb_hist = deque(maxlen=250)   # ~20 s of frame rms, for the ambient noise level
         self.amb_hi = deque(maxlen=250)     # same, for the 900-3400 Hz speech band
         self.hi_win = deque(maxlen=self.wake_buf.maxlen)
+        self.recent = deque(maxlen=self.wake_buf.maxlen)   # raw mic frames, for the wake verify
         self.wake_gate = 0.0
         self.wake_heard = ""
         self.wake_heard_at = 0.0
@@ -523,6 +528,30 @@ class VoiceService:
             log("wake heard:", repr(text), self.wake_logprob)
         return False
 
+    def _wake_verify(self, score=0.0):
+        """Did the last ~2.6 s really contain a wake name? Stops oww firing on ordinary speech."""
+        w = self.wake_whisper
+        if w is None or len(self.recent) < 10:
+            return True
+        try:
+            x = np.concatenate(list(self.recent)).astype(np.float32) / 32768.0
+        except Exception:  # noqa: BLE001
+            return True
+        t0 = time.time()
+        try:
+            segs, _ = w.transcribe(x, language="en", beam_size=1, vad_filter=False,
+                                   condition_on_previous_text=False, without_timestamps=True)
+            text = " ".join(sg.text.strip() for sg in segs).strip()
+        except Exception as e:  # noqa: BLE001
+            log("wake verify failed:", e)
+            return True
+        ok = wake_match(text, self.vkeys)
+        log(f"{'wake verified' if ok else 'wake rejected'}: score {score:.2f} heard {text!r} in {time.time() - t0:.2f}s")
+        if not ok:
+            self.last_phrase_at = time.time()
+            self.push("wake_rejected", score=float(score), text=text[:80])
+        return ok
+
     def set_state(self, s):
         self.state = s
         log("state ->", s)
@@ -545,7 +574,7 @@ class VoiceService:
                     if r:
                         fd = p.stdout.fileno()
                         try:
-                            if not os.read(fd, 8192):
+                            if not p.stdout.read1(FRAME * 2 * 3):
                                 break
                         except BlockingIOError:
                             pass
@@ -554,15 +583,22 @@ class VoiceService:
             else:
                 time.sleep(min(left, 0.05))
 
-    def record(self, first=None, max_s=None, silence_s=None, wait_start_s=None, min_speech_s=0.25):
+    def record(self, first=None, max_s=None, silence_s=None, wait_start_s=None, min_speech_s=0.25, tail_guard=False):
+        # tail_guard: right after the wake word the mic still holds the tail of "hey jarvis". A short blip that
+        # ends in silence within the first moments is that tail, not the command: drop it and keep listening
+        # instead of closing the capture (that was why "hey jarvis" chimed and then went straight back to sleep).
         max_s = max_s or self.cfg["max_s"]
         silence_s = silence_s or self.cfg["silence_s"]
         wait_start_s = wait_start_s or self.cfg["wait_start_s"]
+        guard_s = float(self.cfg.get("tail_guard_s", 1.8))
+        guard_voiced_s = float(self.cfg.get("tail_min_voiced_s", 0.6))
+        blips = 0
         f = first
         prev = deque(maxlen=4)
         frames = []
         started = False
         silent = 0.0
+        voiced = 0.0
         thr = 0.0
         t0 = time.time()
         while True:
@@ -579,6 +615,7 @@ class VoiceService:
                     frames = list(prev)
                     frames.append(f)
                     silent = 0.0
+                    voiced = FRAME / SR
                     prev.clear()
                 else:
                     self.floor = max(80.0, min(1500.0, 0.97 * self.floor + 0.03 * rms))
@@ -587,9 +624,26 @@ class VoiceService:
                         return np.zeros(0, dtype=np.int16)
             else:
                 frames.append(f)
-                silent = silent + FRAME / SR if rms < thr else 0.0
+                if rms < thr:
+                    silent = silent + FRAME / SR
+                else:
+                    silent = 0.0
+                    voiced = voiced + FRAME / SR
                 dur = len(frames) * FRAME / SR
-                if silent >= silence_s or dur >= max_s:
+                if dur >= max_s:
+                    break
+                if silent >= silence_s:
+                    if tail_guard and blips < 3 and dur <= guard_s and voiced < guard_voiced_s:
+                        blips += 1
+                        log(f"tail blip {dur:.2f}s (voiced {voiced:.2f}s) - still listening")
+                        frames = []
+                        started = False
+                        silent = 0.0
+                        voiced = 0.0
+                        prev.clear()
+                        t0 = time.time()
+                        f = None
+                        continue
                     break
             f = None
         if not frames:
@@ -637,7 +691,9 @@ class VoiceService:
             if busy:
                 self.wake_buf.clear()
                 self.wake_loud.clear()
+                self.recent.clear()
                 continue
+            self.recent.append(frame)
             score = 0.0
             if self.oww is not None:
                 try:
@@ -654,7 +710,11 @@ class VoiceService:
                 self.wake_best_at = time.time()
             phrase = self._phrase_wake_feed(frame, rms)
             hotkey = time.time() < self.awake_until and score < float(self.cfg["wake_threshold"]) and not phrase
-            if score >= float(self.cfg["wake_threshold"]) or phrase or hotkey:
+            oww_hit = score >= float(self.cfg["wake_threshold"])
+            if oww_hit and not phrase and not hotkey and float(self.cfg.get("wake_verify_above", 0.92)) > score:
+                if not self._wake_verify(score):
+                    oww_hit = False
+            if oww_hit or phrase or hotkey:
                 self.wake_buf.clear()
                 self.wake_loud.clear()
                 self.last_phrase_at = time.time() + 1.0
@@ -673,11 +733,27 @@ class VoiceService:
                 if wake:
                     self.push("wake", score=req.kw.get("score"), hotkey=req.kw.get("hotkey"))
                     self.speaker.ding()
+                    self.drain_mic(0.35)      # flush the tail of "hey jarvis" and the ding before listening
                 self.set_state("listening")
                 kw = {} if wake else {k: req.kw[k] for k in ("max_s", "silence_s", "wait_start_s") if k in req.kw}
-                audio = self.record(first=first_frame, **kw)
-                text = self.transcribe(audio)
-                self.push("transcript", text=text, secs=round(len(audio) / SR, 2))
+                audio, text = np.zeros(0, dtype=np.int16), ""
+                tries = 3 if wake else 1
+                for i in range(tries):
+                    kw2 = dict(kw)
+                    if i:
+                        kw2["wait_start_s"] = 3.0   # after a missed first try don't hang around for long
+                    a = self.record(first=first_frame if i == 0 else None, **kw2)
+                    t = self.transcribe(a) if len(a) else ""
+                    if wake:
+                        t = strip_wake(t)
+                    audio, text = a, t
+                    self.push("transcript", text=t, secs=round(len(a) / SR, 2))
+                    if t:
+                        break
+                    if i + 1 < tries:
+                        log("no command yet - still listening" if wake else "no speech")
+                        if wake:
+                            self.set_state("listening")
                 if wake:
                     req.result = text
                     if text:
@@ -881,6 +957,23 @@ def phrase_keys(phrases):
         if ws:
             keys.append(ws)
     return keys
+
+
+_WAKE_HEAD = re.compile(
+    r"^(?:(?:hey|hay|hi|ok|okay|yo|so)\s+"
+    r"(?:jarvis|jervis|javis|kash|kashmoni|kash\s+moni|cash|gosh|cache)"
+    r"|(?:jarvis|jervis|javis|kashmoni|kash\s+moni|kash))"
+    r"\b[\s,.!?:;-]*", re.I)
+
+
+def strip_wake(text):
+    """'Hey Jarvis, what is the time' -> 'what is the time' ('' when the wake word was all that was said)."""
+    t = str(text or "").strip()
+    prev = None
+    while t and t != prev:
+        prev = t
+        t = _WAKE_HEAD.sub("", t, count=1).strip()
+    return t
 
 
 def wake_match(text, pkeys):

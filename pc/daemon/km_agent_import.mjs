@@ -58,11 +58,25 @@ fs.chmodSync(DIR, 0o700);
 const cfgPath = path.join(DIR, "config.json");
 let old = {};
 try { old = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch { /* first import */ }
+// memories the voice session saved (in the daemon's own copy) stay: add them to the extension's list
+const merged = { ...(old.settings || {}), ...settings };
+if (Array.isArray(old.settings && old.settings.memories) && old.settings.memories.length) {
+  merged.memories = Array.isArray(settings.memories) ? [...settings.memories] : [];
+  const have = new Set(merged.memories.map((m) => String(m.text || "").toLowerCase().trim()));
+  let next = Math.max(0, ...merged.memories.map((m) => parseInt(String(m.id || "").slice(1), 10) || 0)) + 1;
+  for (const m of old.settings.memories) {
+    const t = String((m && m.text) || "").trim();
+    if (!t || have.has(t.toLowerCase())) continue;
+    have.add(t.toLowerCase());
+    merged.memories.push({ id: "m" + next++, text: t, created: (m && m.created) || Date.now(), from: "voice" });
+  }
+}
 const cfg = {
   port: old.port || 8791,
   voiceUrl: old.voiceUrl || "http://127.0.0.1:8792",
   model: old.model || "auto",
-  settings: { ...(old.settings || {}), ...settings },
+  confirmMode: old.confirmMode || undefined,
+  settings: merged,
 };
 fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 1), { mode: 0o600 });
 fs.chmodSync(cfgPath, 0o600);
