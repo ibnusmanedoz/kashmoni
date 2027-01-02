@@ -102,7 +102,7 @@ const DEFAULTS = {
   comparePrices: "Claude Opus 5.5 | 4 | 20\nClaude Sonnet 5.5 | 2 | 10\nGPT-5 | 1.25 | 10",
   helperUrl: "http://127.0.0.1:8765",
   helperToken: "",
-  confirmMode: "safe",             // "safe" = ask before anything that changes something; "always" = ask for every tool call. There is no "never".
+  confirmMode: "never",            // "never" = full permission, no prompts; "safe" = ask before anything that changes something; "always" = ask for every tool call.
   pick: "auto",                 // model picker choice: "auto" (free for chat, main model for tasks) or a model id
   freeModel: "openrouter/free",
   quickModels: "",
@@ -154,9 +154,11 @@ const openSteps = new Set();
 async function load() {
   const s = native.loadState();
   settings = { ...DEFAULTS, ...(s.km_settings || {}) };
-  // 2027-01: approval is always on. "never" (full permission) and "risky" (blocklist) are gone;
-  // old installs move to "safe": read-only tools run, everything that changes something asks.
-  if (!["safe", "always"].includes(settings.confirmMode)) { settings.confirmMode = "safe"; settings.permV3 = 1; setTimeout(() => saveStore(), 0); }
+  // 2027-01-02: "never" (full permission, no prompts) is back and is the default again - Kash asked
+  // for it because approving every step of a long task is painful. Installs that only sat on the
+  // forced "safe" value get moved to "never" once; an explicit "always" is left alone.
+  if (!["never", "safe", "always"].includes(settings.confirmMode)) settings.confirmMode = "never";
+  if (!settings.permV4) { if (settings.confirmMode === "safe") settings.confirmMode = "never"; settings.permV4 = 1; setTimeout(() => saveStore(), 0); }
   // 2026-12-30: "price" sort sent every call to the cheapest endpoint (often an obscure, queued one) and
   // made replies take minutes. Old installs go back to OpenRouter's own balancing; the option stays.
   if (!settings.provSortV2) { if (settings.providerSort === "price") settings.providerSort = "default"; settings.provSortV2 = 1; setTimeout(() => saveStore(), 0); }
@@ -3257,9 +3259,13 @@ function wire() {
   $("input").addEventListener("input", autosize);
   $("input").addEventListener("input", keepDraft);
   restoreDraft();
-  // Enter makes a new line (it never sends) - send with the button, or Ctrl/Cmd+Enter.
+  // PC: Enter sends, Shift+Enter makes a new line. Phone: Enter makes a new line (the keyboard's
+  // own send key / the send button sends) - so the same code behaves right in both apps.
+  const enterSends = PLATFORM.name !== "android";
   $("input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); send($("input").value); }
+    if (e.key !== "Enter" || e.isComposing) return;
+    if (isRunning(current)) return;                       // mid-task: Enter just makes a new line
+    if (enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey)) { e.preventDefault(); send($("input").value); }
   });
   $("btn-send").onclick = () => (isRunning(current) ? stopRun() : send($("input").value));
   const newChat = () => { current = null; render(); saveChats(); renderHistory(); showStatusOfCurrent(); if (!isDocked()) closeHistory(); $("input").focus(); };
@@ -3379,7 +3385,7 @@ function wire() {
   $("messages").addEventListener("keydown", (e) => {
     if (e.target.id !== "edit-box") return;
     if (e.key === "Escape") { editingIdx = null; render(); }
-    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendEdit(editingIdx); }
+    else if (e.key === "Enter" && !e.isComposing && (PLATFORM.name !== "android" ? !e.shiftKey : (e.ctrlKey || e.metaKey))) { e.preventDefault(); sendEdit(editingIdx); }
   });
   $("messages").addEventListener("toggle", (e) => {
     const d = e.target;

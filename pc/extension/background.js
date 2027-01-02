@@ -82,7 +82,8 @@ async function startBrowserRelay() {
         // A job is only auto-approved when the voice daemon says its spoken gate passed (job.approved === "voice").
         // Anything else asks the user right here, with a notification that has Approve / Deny buttons.
         const confirm = job.approved === "voice" ? async () => true : (q) => askFromNotification(job.name, q);
-        const out = await runTool(job.name, job.args || {}, { settings, http: fetch, helperOk: true, confirm });
+        // mode "safe": relayed jobs always use the gate above, even if the side panel itself is set to "never".
+        const out = await runTool(job.name, job.args || {}, { settings, mode: "safe", http: fetch, helperOk: true, confirm });
         ans = { ok: true, result: typeof out === "string" ? out : JSON.stringify(out) };
       } catch (e) {
         ans = { ok: false, error: String((e && e.message) || e) };

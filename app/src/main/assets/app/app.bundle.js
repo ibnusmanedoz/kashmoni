@@ -741,8 +741,9 @@ ${body}`;
   }
   async function runTool(name, args, ctx) {
     args = args || {};
-    const mode = (ctx.settings || {}).confirmMode === "always" ? "always" : "safe";
-    if (mode === "always" || needsApproval(name, args)) {
+    const raw = ctx.mode || (ctx.settings || {}).confirmMode;
+    const mode = raw === "never" || raw === "always" ? raw : "safe";
+    if (mode === "always" || mode !== "never" && needsApproval(name, args)) {
       let ok = false;
       if (typeof ctx.confirm === "function") {
         try {
@@ -2300,12 +2301,13 @@ ${lines.join("\n").slice(0, 6e4)}`;
     if (!ownBrowser) {
       return runTool(name, args, { ...ctx, http: native.http, download: native.download });
     }
-    const mode = (ctx.settings || {}).confirmMode === "always" ? "always" : "safe";
+    const raw = ctx.mode || (ctx.settings || {}).confirmMode;
+    const mode = raw === "never" || raw === "always" ? raw : "safe";
     const ask = async (q) => {
       if (!await ctx.confirm(q)) throw new Error("The user said NO to this action. Do not retry it; ask the user what to do instead.");
     };
     const readOnly = ["read_page", "screenshot", "console_logs", "network_log", "wait", "show_browser"].includes(name);
-    if (!readOnly && (mode === "always" || needsApproval(name, args))) {
+    if (!readOnly && (mode === "always" || mode !== "never" && needsApproval(name, args))) {
       await ask(`Allow **${name}**?
 
 \`${clip(JSON.stringify(args), 400)}\``);
@@ -2394,12 +2396,12 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
           }
           variants.push(code);
         }
-        let raw = "null";
+        let raw2 = "null";
         for (const v of variants) {
-          raw = await evalRaw(start.replace(body, () => v));
-          if (raw !== "null") break;
+          raw2 = await evalRaw(start.replace(body, () => v));
+          if (raw2 !== "null") break;
         }
-        if (raw === "null") return "Error: the code has a syntax error.";
+        if (raw2 === "null") return "Error: the code has a syntax error.";
         const end = Date.now() + 2e4;
         while (Date.now() < end) {
           const got = await evalRaw(`JSON.stringify((window.__kmR||{})["${key}"]||null)`);
@@ -2583,8 +2585,8 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
     comparePrices: "Claude Opus 5.5 | 4 | 20\nClaude Sonnet 5.5 | 2 | 10\nGPT-5 | 1.25 | 10",
     helperUrl: "http://127.0.0.1:8765",
     helperToken: "",
-    confirmMode: "safe",
-    // "safe" = ask before anything that changes something; "always" = ask for every tool call. There is no "never".
+    confirmMode: "never",
+    // "never" = full permission, no prompts; "safe" = ask before anything that changes something; "always" = ask for every tool call.
     pick: "auto",
     // model picker choice: "auto" (free for chat, main model for tasks) or a model id
     freeModel: "openrouter/free",
@@ -2646,9 +2648,10 @@ ${r.text ? "PAGE TEXT:\n" + r.text : ""}`;
   async function load() {
     const s = native.loadState();
     settings = { ...DEFAULTS, ...s.km_settings || {} };
-    if (!["safe", "always"].includes(settings.confirmMode)) {
-      settings.confirmMode = "safe";
-      settings.permV3 = 1;
+    if (!["never", "safe", "always"].includes(settings.confirmMode)) settings.confirmMode = "never";
+    if (!settings.permV4) {
+      if (settings.confirmMode === "safe") settings.confirmMode = "never";
+      settings.permV4 = 1;
       setTimeout(() => saveStore(), 0);
     }
     if (!settings.provSortV2) {
@@ -6554,8 +6557,11 @@ Fix the code and call create_3d_model again.`;
     $("input").addEventListener("input", autosize);
     $("input").addEventListener("input", keepDraft);
     restoreDraft();
+    const enterSends = PLATFORM.name !== "android";
     $("input").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      if (e.key !== "Enter" || e.isComposing) return;
+      if (isRunning(current)) return;
+      if (enterSends ? !e.shiftKey : e.ctrlKey || e.metaKey) {
         e.preventDefault();
         send($("input").value);
       }
@@ -6811,7 +6817,7 @@ Fix the code and call create_3d_model again.`;
       if (e.key === "Escape") {
         editingIdx = null;
         render();
-      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      } else if (e.key === "Enter" && !e.isComposing && (PLATFORM.name !== "android" ? !e.shiftKey : e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         sendEdit(editingIdx);
       }

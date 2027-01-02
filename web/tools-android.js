@@ -119,13 +119,15 @@ export async function androidRunTool(name, args, ctx) {
     // web + workspace tools are shared with the extension
     return sharedRunTool(name, args, { ...ctx, http: native.http, download: native.download });
   }
-  // Ask by default: only the short read-only / safe list runs without asking.
-  const mode = (ctx.settings || {}).confirmMode === "always" ? "always" : "safe";
+  // Same setting as the side panel: "never" = full permission (no prompts), "safe" = ask for anything
+  // that changes something, "always" = ask for every call. Unknown values count as "safe".
+  const raw = ctx.mode || (ctx.settings || {}).confirmMode;
+  const mode = raw === "never" || raw === "always" ? raw : "safe";
   const ask = async (q) => {
     if (!(await ctx.confirm(q))) throw new Error("The user said NO to this action. Do not retry it; ask the user what to do instead.");
   };
   const readOnly = ["read_page", "screenshot", "console_logs", "network_log", "wait", "show_browser"].includes(name);
-  if (!readOnly && (mode === "always" || needsApproval(name, args))) {
+  if (!readOnly && (mode === "always" || (mode !== "never" && needsApproval(name, args)))) {
     await ask(`Allow **${name}**?\n\n\`${clip(JSON.stringify(args), 400)}\``);
   }
   // payments are off in the built-in browser too

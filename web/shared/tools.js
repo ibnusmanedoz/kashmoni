@@ -538,8 +538,9 @@ export function htmlToText(html) {
 // Deny by default. ONLY this short list of read-only tools runs without asking.
 // Everything else (clicking, typing, running commands, writing/editing/deleting files,
 // API calls, opening URLs, generating images...) asks the user first - every single time.
-// There is no "never ask" and no "only risky ones" mode any more: confirmMode is either
-// "safe" (the default) or "always". Any other value, or a missing one, counts as "safe".
+// confirmMode (side panel setting): "never" = no prompts at all (full permission), "safe" =
+// ask for anything that changes something, "always" = ask for every tool call.
+// Any other value, or a missing one, counts as "safe" (fail closed).
 export const SAFE_TOOLS = new Set([
   "list_tabs", "read_page", "screenshot", "console_logs", "network_log", "get_response_body",
   "wait", "web_search", "fetch_url", "workspace_info", "read_file", "list_files",
@@ -566,8 +567,11 @@ export function actionText(name, args) {
 // ctx: { settings, signal, confirm(question) -> Promise<boolean>, log(text) }
 export async function runTool(name, args, ctx) {
   args = args || {};
-  const mode = (ctx.settings || {}).confirmMode === "always" ? "always" : "safe";
-  if (mode === "always" || needsApproval(name, args)) {
+  // ctx.mode overrides the user's setting: background.js passes "safe" for calls relayed from the
+  // voice/desktop agent, so that gate stays fail-closed whatever the side panel's own mode is.
+  const raw = ctx.mode || (ctx.settings || {}).confirmMode;
+  const mode = raw === "never" || raw === "always" ? raw : "safe";
+  if (mode === "always" || (mode !== "never" && needsApproval(name, args))) {
     let ok = false;
     if (typeof ctx.confirm === "function") { try { ok = (await ctx.confirm(actionText(name, args))) === true; } catch { ok = false; } }
     if (!ok) throw new Error(`Refused: "${name}" needs the user's explicit approval and it was not given (or there was nobody to ask). Nothing was done. Do not retry it; tell the user.`);
