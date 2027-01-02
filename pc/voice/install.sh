@@ -16,6 +16,14 @@ for b in parec paplay; do
   command -v "$b" >/dev/null || { echo "missing $b (install pulseaudio-utils)" >&2; exit 1; }
 done
 
+# The free Edge neural voice (edge-tts + ffmpeg). Without it the service falls back to the
+# local Piper voice, so this is a soft requirement.
+if ! "$VENV" -c "import edge_tts" >/dev/null 2>&1; then
+  echo "Installing edge-tts into the voice venv..."
+  "$VENV" -m pip install --quiet --upgrade edge-tts >/dev/null 2>&1 || echo "warning: pip install edge-tts failed - will use Piper"
+fi
+command -v ffmpeg >/dev/null || echo "warning: ffmpeg not found - the Edge voice needs it, will use Piper"
+
 mkdir -p "$DEST" "$UNIT_DIR" "$HOME/.config/autostart"
 install -m 0755 "$HERE/km_voice.py" "$DEST/km_voice.py"
 # The always-on-top waveform pill (stdlib tkinter, runs with the *system* python3).
@@ -47,7 +55,7 @@ fi
 
 cat > "$UNIT_DIR/kashmoni-voice.service" <<EOF
 [Unit]
-Description=Kash Moni voice service (wake word, Whisper ears, Piper mouth)
+Description=Kash Moni voice service (wake word, Whisper ears, Edge/Piper mouth, barge-in, voiceprint)
 After=graphical-session.target sound.target kashmoni-agent.service
 Wants=kashmoni-agent.service
 

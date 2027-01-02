@@ -4,8 +4,10 @@
 The service owns the microphone and the speaker.  It waits for the wake word
 (openWakeWord, "hey jarvis" out of the box), records the request with simple
 energy end-pointing, transcribes it locally with faster-whisper and POSTs the
-text to the agent daemon (pc/daemon, 127.0.0.1:8791).  Speech output is Piper
-(local, ~0.06 RTF on this CPU) played through paplay.
+text to the agent daemon (pc/daemon, 127.0.0.1:8791).  Speech output is a free
+Microsoft Edge neural voice (edge-tts, no key, streamed mp3 -> ffmpeg -> paplay) with
+the local Piper voice as the offline fallback.  Saying the wake word while it talks
+cuts the answer off (barge-in), and an enrolled voiceprint keeps other voices out.
 
 HTTP (127.0.0.1:<port>, header X-KM-Token or ?token=):
   GET  /status                     state + config summary
@@ -13,6 +15,7 @@ HTTP (127.0.0.1:<port>, header X-KM-Token or ?token=):
   POST /listen   {max_s, ...}      record one utterance and transcribe it
   POST /confirm  {question}        speak a question, listen, return yes/no
   POST /wake                       trigger a turn without the wake word (hotkey)
+  POST /stop                       cut the answer off (barge-in / mute)
   GET  /events?since=N             recent events (wake, transcript, ...)
 
 Config: ~/.kashmoni/voice/config.json (created on first run).
@@ -36,6 +39,7 @@ from urllib import request as urlrequest
 import numpy as np
 
 SR = 16000
+EDGE_SR = 24000      # what edge-tts / ffmpeg give us
 FRAME = 1280  # 80 ms at 16 kHz - the openWakeWord frame size
 STATE = Path.home() / ".kashmoni" / "voice"
 CONFIG_PATH = STATE / "config.json"
@@ -78,6 +82,18 @@ DEFAULTS = {
     "daemon_url": "http://127.0.0.1:8791/turn",
     "mic": "",
     "say_clip_ms": 250,
+    "tts_engine": "edge",              # "edge" = free Microsoft neural female voice, "piper" = local
+    "edge_voice": "en-GB-HollieNeural",
+    "edge_rate": "+8%",
+    "edge_pitch": "+0Hz",
+    "edge_fallback_piper": True,       # no internet? fall back to the local Piper voice
+    "barge_in": True,                  # wake word while it is talking cuts the answer off
+    "barge_in_score": 0.8,             # wake score sure enough to interrupt mid-sentence
+    "barge_in_min_ms": 700,            # ignore a hit in the first moments of an answer
+    "voiceprint_enforce": False,       # only answer the enrolled voice (km_enroll.py turns this on)
+    "voiceprint_path": str(STATE / "voiceprint.npz"),
+    "voiceprint_model": str(VOICE_ROOT / "models" / "campplus_sv_en.onnx"),
+    "voiceprint_threshold": 0.55,      # cosine similarity needed to count as the enrolled voice
 }
 
 YES = r"\b(yes|yeah|yep|yup|ya|go ahead|go for it|do it|please do|proceed|confirm|confirmed|approved?|ok|okay|sure|alright|affirmative|carry on|continue)\b"
@@ -162,6 +178,9 @@ class Speaker:
 
     def __init__(self, cfg):
         self.cfg = cfg
+        self.proc = None      # the paplay of the answer being spoken
+        self.enc = None       # ffmpeg decoding the edge-tts mp3
+        self.spoke_at = 0.0   # when the current answer started
         self.voice = None
         self.rate = 22050
         self.q = []
@@ -202,16 +221,98 @@ class Speaker:
         return job
 
     def _play_raw(self, data, rate):
-        p = subprocess.Popen(
-            ["paplay", "--raw", "--format=s16le", f"--rate={rate}", "--channels=1",
-             "--client-name=kashmoni-voice"],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        p = self._player(rate)
         try:
             p.stdin.write(data)
             p.stdin.close()
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError):
             pass
         p.wait()
+
+    def _player(self, rate):
+        return subprocess.Popen(
+            ["paplay", "--raw", "--format=s16le", f"--rate={rate}", "--channels=1",
+             "--client-name=kashmoni-voice"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(self):
+        """Cut the answer off right now (barge-in) and drop anything still queued."""
+        with self.cv:
+            for j in self.q:
+                j["error"] = "interrupted"
+                j["done"].set()
+            self.q.clear()
+        self.kill_proc()
+
+    def kill_proc(self):
+        for p in (self.proc, self.enc):
+            try:
+                if p is not None and p.poll() is None:
+                    p.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _say_piper(self, clean):
+        if self.voice is None:
+            deadline = time.time() + 20
+            while self.voice is None and time.time() < deadline and not self.load_error:
+                time.sleep(0.1)
+        if self.voice is None:
+            raise RuntimeError(self.load_error or "piper voice not loaded")
+        p = self._player(self.rate)
+        self.proc = p
+        try:
+            for chunk in self.voice.synthesize(clean):
+                p.stdin.write(chunk.audio_int16_bytes)
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                p.stdin.close()
+            except Exception:  # noqa: BLE001
+                pass
+        p.wait()
+
+    def _say_edge(self, clean):
+        """Free Microsoft Edge neural voice (no key): stream mp3 -> ffmpeg -> paplay, so the
+        first words come out after the first chunk instead of after the whole clip."""
+        import asyncio
+        import edge_tts
+        comm = edge_tts.Communicate(
+            clean, str(self.cfg.get("edge_voice") or "en-GB-HollieNeural"),
+            rate=str(self.cfg.get("edge_rate") or "+0%"),
+            pitch=str(self.cfg.get("edge_pitch") or "+0Hz"))
+        enc = subprocess.Popen(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "s16le",
+             "-ac", "1", "-ar", str(EDGE_SR), "pipe:1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.enc = enc
+        player = subprocess.Popen(
+            ["paplay", "--raw", "--format=s16le", f"--rate={EDGE_SR}", "--channels=1",
+             "--client-name=kashmoni-voice"],
+            stdin=enc.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.proc = player
+        try:
+            enc.stdout.close()      # paplay owns the read end now
+        except Exception:  # noqa: BLE001
+            pass
+
+        async def feed():
+            async for ch in comm.stream():
+                if ch.get("type") == "audio" and ch.get("data"):
+                    enc.stdin.write(ch["data"])
+
+        try:
+            asyncio.run(feed())
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                enc.stdin.close()
+            except Exception:  # noqa: BLE001
+                pass
+        enc.wait()
+        player.wait()
 
     def _worker(self):
         while True:
@@ -220,6 +321,7 @@ class Speaker:
                     self.cv.wait()
                 job = self.q.pop(0)
             self.speaking = True
+            self.spoke_at = time.time()
             t0 = time.time()
             try:
                 if job["chime"]:
@@ -227,39 +329,82 @@ class Speaker:
                 if job["text"]:
                     clean = speakable(job["text"])
                     if clean:
-                        if self.voice is None:
-                            deadline = time.time() + 20
-                            while self.voice is None and time.time() < deadline and not self.load_error:
-                                time.sleep(0.2)
-                        if self.voice is None:
-                            raise RuntimeError(self.load_error or "piper voice not loaded")
-                        p = subprocess.Popen(
-                            ["paplay", "--raw", "--format=s16le", f"--rate={self.rate}", "--channels=1",
-                             "--client-name=kashmoni-voice"],
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                        nbytes = 0
-                        try:
-                            for chunk in self.voice.synthesize(clean):
-                                p.stdin.write(chunk.audio_int16_bytes)
-                                nbytes += len(chunk.audio_int16_bytes)
-                        except BrokenPipeError:
-                            pass
-                        finally:
+                        self.spoke_at = time.time()
+                        eng = str(self.cfg.get("tts_engine") or "piper").lower()
+                        done = False
+                        if eng == "edge":
                             try:
-                                p.stdin.close()
-                            except Exception:  # noqa: BLE001
-                                pass
-                        p.wait()
-                        job["secs"] = nbytes / 2 / self.rate
-                job["secs"] = job["secs"] or (time.time() - t0)
+                                self._say_edge(clean)
+                                done = True
+                            except Exception as e:  # noqa: BLE001
+                                log("edge tts failed:", e)
+                                self.kill_proc()
+                                if not self.cfg.get("edge_fallback_piper", True):
+                                    raise
+                                log("falling back to the local piper voice")
+                        if not done:
+                            self._say_piper(clean)
+                job["secs"] = time.time() - t0
             except Exception as e:  # noqa: BLE001
                 job["error"] = str(e)
                 log("say failed:", e)
             finally:
+                self.proc = None
+                self.enc = None
                 self.speaking = False
                 # keep the mic muted a little after playback (room echo tails)
                 self.quiet_until = time.time() + float(self.cfg.get("say_clip_ms", 250)) / 1000.0
                 job["done"].set()
+
+
+class VoicePrint:
+    """Speaker check: a 30 MB sherpa-onnx embedding model (CAM++), enrolled by km_enroll.py.
+    Nobody's voice but the enrolled one should be allowed to give orders."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.ex = None
+        self.centroid = None
+        self.error = None
+        try:
+            path = Path(str(cfg.get("voiceprint_path")))
+            model = Path(str(cfg.get("voiceprint_model")))
+            if not path.exists():
+                log("voiceprint: not enrolled yet (", path.name, ")")
+                return
+            if not model.exists():
+                self.error = f"voiceprint model missing: {model}"
+                log(self.error)
+                return
+            d = np.load(path)
+            c = np.asarray(d["centroid"], dtype=np.float32)
+            self.centroid = c / (float(np.linalg.norm(c)) + 1e-9)
+            import sherpa_onnx
+            self.ex = sherpa_onnx.SpeakerEmbeddingExtractor(
+                sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                    model=str(model), num_threads=1, debug=False, provider="cpu"))
+            log("voiceprint ready, dim", len(self.centroid))
+        except Exception as e:  # noqa: BLE001
+            self.error = str(e)
+            log("voiceprint load failed:", e)
+
+    @property
+    def ready(self):
+        return self.ex is not None and self.centroid is not None
+
+    def score(self, audio):
+        """Cosine similarity of a clip (int16, SR) with the enrolled voice, or None."""
+        if not self.ready or audio is None or len(audio) < SR // 2:
+            return None
+        try:
+            st = self.ex.create_stream()
+            st.accept_waveform(SR, audio.astype(np.float32) / 32768.0)
+            st.input_finished()
+            e = np.asarray(self.ex.compute(st), dtype=np.float32)
+            return float(e @ self.centroid / (float(np.linalg.norm(e)) + 1e-9))
+        except Exception as e:  # noqa: BLE001
+            log("voiceprint score failed:", e)
+            return None
 
 
 # ------------------------------------------------------------------------ mic
@@ -416,6 +561,10 @@ class VoiceService:
         self.wake_gate = 0.0
         self.wake_heard = ""
         self.wake_heard_at = 0.0
+        self.barge = threading.Event()          # set when Kash interrupts an answer
+        self.turn_active = False                # a /turn request to the daemon is in flight
+        self.vp = VoicePrint(cfg)
+        self.vp_score = None
         threading.Thread(target=self._load_whisper, daemon=True).start()
         threading.Thread(target=self._load_wake, daemon=True).start()
         if self.pkeys:
@@ -700,9 +849,7 @@ class VoiceService:
             self.mic_rms = rms
             self.rms_hist.append(round(rms))
             if busy:
-                self.wake_buf.clear()
-                self.wake_loud.clear()
-                self.recent.clear()
+                self._barge_check(frame, rms)
                 continue
             self.recent.append(frame)
             score = 0.0
@@ -737,6 +884,85 @@ class VoiceService:
                 with self.lock:
                     self.requests.appendleft(Req("wake", score=float(score), hotkey=hotkey))
 
+    def _barge_check(self, frame, rms):
+        """While the answer is playing: keep one ear open for the wake word so Kash can
+        cut in ("hey jarvis, no, I meant Tuesday") instead of waiting for it to finish."""
+        if (not self.cfg.get("barge_in", True) or not self.speaker.speaking
+                or time.time() - self.speaker.spoke_at < float(self.cfg.get("barge_in_min_ms", 700)) / 1000.0):
+            self.wake_buf.clear()
+            self.wake_loud.clear()
+            self.recent.clear()
+            return
+        score = 0.0
+        if self.oww is not None:
+            try:
+                preds = self.oww.predict(frame)
+                if preds:
+                    score = max(preds.values())
+            except Exception:  # noqa: BLE001
+                pass
+        # our own voice is in the mic while the answer plays: keep it out of the ambient /
+        # noise-floor statistics so the wake word still works right after an answer
+        k_amb, k_hi, k_rms = list(self.amb_hi), list(self.hi_win), list(self.wake_rms)
+        phrase = self._phrase_wake_feed(frame, rms)
+        for d, k in ((self.amb_hi, k_amb), (self.hi_win, k_hi), (self.wake_rms, k_rms)):
+            d.clear()
+            d.extend(k)
+        if not phrase and score < float(self.cfg.get("barge_in_score", 0.8)):
+            return
+        log(f"barge-in: cutting the answer off (score {score:.2f}{', phrase' if phrase else ''})")
+        self.push("barge", score=round(float(score), 3), phrase=bool(phrase))
+        self.barge.set()
+        self.speaker.stop()
+        threading.Thread(target=self.cancel_turn, daemon=True).start()
+        self.wake_buf.clear()
+        self.wake_loud.clear()
+        self.recent.clear()
+        self.last_phrase_at = time.time() + 1.0
+        self.awake_until = 0.0
+        try:
+            self.oww.reset()
+        except Exception:  # noqa: BLE001
+            pass
+        with self.lock:
+            self.requests.appendleft(Req("wake", score=float(score), barge=True))
+
+    def cancel_turn(self):
+        """Tell the agent daemon to drop the turn we just interrupted."""
+        try:
+            url = str(self.cfg["daemon_url"]).rsplit("/turn", 1)[0] + "/cancel"
+            req = urlrequest.Request(url, data=b"{}", method="POST", headers={
+                "Content-Type": "application/json", "X-KM-Agent-Token": DAEMON_TOKEN.read_text().strip()})
+            with urlrequest.urlopen(req, timeout=5) as r:
+                log("cancel turn:", r.status)
+        except Exception as e:  # noqa: BLE001
+            log("cancel turn failed:", e)
+
+    def daemon_busy(self):
+        """True while the agent daemon is still working on a turn."""
+        try:
+            url = str(self.cfg["daemon_url"]).rsplit("/turn", 1)[0] + "/health"
+            req = urlrequest.Request(url, headers={"X-KM-Agent-Token": DAEMON_TOKEN.read_text().strip()})
+            with urlrequest.urlopen(req, timeout=3) as r:
+                return bool(json.loads(r.read().decode()).get("busy"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def voice_ok(self, audio, why=""):
+        """True unless a voiceprint is enrolled+enforced and this clip is someone else."""
+        if not self.cfg.get("voiceprint_enforce", False) or not self.vp.ready:
+            return True
+        sc = self.vp.score(audio)
+        if sc is None:
+            return True
+        self.vp_score = sc
+        thr = float(self.cfg.get("voiceprint_threshold", 0.55))
+        if sc < thr:
+            log(f"voiceprint: rejected {why} (score {sc:.2f} < {thr})")
+            self.push("voiceprint", score=round(sc, 3), ok=False)
+            return False
+        return True
+
     def _serve(self, req, first_frame):
         try:
             if req.kind in ("wake", "listen"):
@@ -744,7 +970,9 @@ class VoiceService:
                 if wake:
                     self.push("wake", score=req.kw.get("score"), hotkey=req.kw.get("hotkey"))
                     self.speaker.ding()
-                    self.drain_mic(0.35)      # flush the tail of "hey jarvis" and the ding before listening
+                    # flush the tail of "hey jarvis" and the ding before listening (shorter after a barge-in,
+                    # so "hey jarvis, no, I meant..." keeps the rest of the sentence)
+                    self.drain_mic(0.12 if req.kw.get("barge") else 0.35)
                 self.set_state("listening")
                 kw = {} if wake else {k: req.kw[k] for k in ("max_s", "silence_s", "wait_start_s") if k in req.kw}
                 audio, text = np.zeros(0, dtype=np.int16), ""
@@ -765,10 +993,22 @@ class VoiceService:
                         log("no command yet - still listening" if wake else "no speech")
                         if wake:
                             self.set_state("listening")
+                if wake and text and not self.voice_ok(audio, "wake"):
+                    text = ""
                 if wake:
                     req.result = text
                     if text:
                         self.set_state("thinking")
+                        if self.turn_active:
+                            # Kash spoke while the last request was still being worked out:
+                            # drop that turn and take this one instead
+                            log("interrupting the turn in progress:", text[:80])
+                            self.barge.set()
+                            self.cancel_turn()
+                            for _ in range(20):
+                                time.sleep(0.1)
+                                if not self.daemon_busy():
+                                    break
                         threading.Thread(target=self.send_turn, args=(text,), daemon=True).start()
                     else:
                         self.set_state("idle")
@@ -786,6 +1026,8 @@ class VoiceService:
                     log(f"followup: too quiet (level {speech_level(audio):.3f}), ignoring {raw!r}")
                     raw = ""
                 text = strip_wake(raw) if raw else ""
+                if text and not self.voice_ok(audio, "followup"):
+                    text = ""
                 if raw and not text and wake_match(raw, self.pkeys):
                     # "Hey Jarvis" on its own again - chime and listen for the command
                     self.push("wake", score=None, hotkey=True)
@@ -793,6 +1035,8 @@ class VoiceService:
                     self.drain_mic(0.35)
                     audio = self.record(tail_guard=True)
                     text = strip_wake(self.transcribe(audio) if len(audio) else "")
+                    if text and not self.voice_ok(audio, "followup"):
+                        text = ""
                 self.push("transcript", text=text, secs=round(len(audio) / SR, 2))
                 if text:
                     self.set_state("thinking")
@@ -823,6 +1067,8 @@ class VoiceService:
                     audio = self.record(max_s=req.kw.get("max_s", 8), silence_s=0.7,
                                         wait_start_s=req.kw.get("wait_start_s", 6.0))
                     text = self.transcribe(audio)
+                    if text and not self.voice_ok(audio, "confirm"):
+                        text = ""
                     lvl = speech_level(audio)
                     if lvl < float(req.kw.get("min_level", 0.05)):
                         log(f"confirm: no clear voice (level {lvl:.3f})")
@@ -855,6 +1101,11 @@ class VoiceService:
         return req.result
 
     def wake_now(self):
+        if self.speaker.speaking or self.speaker.q:
+            # the hotkey also works as "shut up, listen to me"
+            self.barge.set()
+            self.speaker.stop()
+            threading.Thread(target=self.cancel_turn, daemon=True).start()
         self.awake_until = time.time() + float(self.cfg.get("awake_seconds", 8))
         req = Req("wake", score=1.0, hotkey=True)
         with self.lock:
@@ -869,6 +1120,8 @@ class VoiceService:
             tok = DAEMON_TOKEN.read_text().strip()
         except Exception:  # noqa: BLE001
             pass
+        self.barge.clear()
+        self.turn_active = True
         body = json.dumps({"text": text, "source": "voice"}).encode()
         r = urlrequest.Request(self.cfg["daemon_url"], data=body, method="POST",
                                headers={"Content-Type": "application/json",
@@ -878,6 +1131,8 @@ class VoiceService:
         try:
             with urlrequest.urlopen(r, timeout=900) as resp:
                 for raw in resp:  # NDJSON: one event per line
+                    if self.barge.is_set():
+                        break           # Kash cut in: stop reading the answer
                     raw = raw.decode("utf-8", "replace").strip()
                     if not raw:
                         continue
@@ -909,6 +1164,13 @@ class VoiceService:
         except Exception as e:  # noqa: BLE001
             log("daemon turn failed:", e)
             err = str(e)
+        if self.barge.is_set():
+            # interrupted mid-answer: no error, no follow-up window - the queued barge-in wake
+            # request takes the correction straight away
+            log("turn interrupted by Kash:", (reply or "")[:80])
+            self.push("turn", text=text, reply=reply[:500], error="")
+            self.turn_active = False
+            return
         if err and not reply:
             log("daemon turn error:", err)
             self.push("error", text=err[:300])
@@ -917,6 +1179,7 @@ class VoiceService:
             else:
                 self.speaker.say("Sorry sir, the agent daemon did not answer.")
         self.push("turn", text=text, reply=reply[:500], error=err)
+        self.turn_active = False
         fu = int(self.cfg.get("followup_max", 0) or 0) if self.cfg.get("followup", True) else 0
         if not err and followup < fu and not self.stop.is_set():
             # continuous conversation: stay awake and wait for the next sentence without the wake word.
@@ -1115,7 +1378,12 @@ class Handler(BaseHTTPRequestHandler):
                                "mic_clipped": bool(s.mic_clipped_at and time.time() - s.mic_clipped_at < 30),
                                "wake_heard_age": round(time.time() - s.wake_heard_at, 1) if s.wake_heard_at else None,
                                "wake_best_age": round(time.time() - s.wake_best_at, 1) if s.wake_best_at else None,
-                               "piper_error": s.speaker.load_error})
+                               "piper_error": s.speaker.load_error,
+                               "tts": s.cfg.get("tts_engine"), "edge_voice": s.cfg.get("edge_voice"),
+                               "voiceprint": {"ready": s.vp.ready, "error": s.vp.error,
+                                              "enforce": bool(s.cfg.get("voiceprint_enforce")),
+                                              "threshold": s.cfg.get("voiceprint_threshold"),
+                                              "last_score": None if s.vp_score is None else round(s.vp_score, 3)}})
         if path == "/events":
             n = 0
             for part in qs.split("&"):
@@ -1155,6 +1423,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, **(res or {})})
         if path == "/wake":
             return self._json(s.wake_now())
+        if path == "/stop":
+            s.barge.set()
+            s.speaker.stop()
+            threading.Thread(target=s.cancel_turn, daemon=True).start()
+            return self._json({"ok": True})
         if path == "/ask":
             text = (d.get("text") or "").strip()
             if not text:

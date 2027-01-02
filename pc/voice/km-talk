@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Kash Moni push-to-talk - the command behind the keyboard shortcut.
+# One press: ding, listen, answer. No "hey jarvis" needed, so you can talk to it
+# in a quiet room, at night, or in a shared space.
+# Press it again while Kash is talking: it shuts up and listens to you.
+#
+# Installed to ~/.local/bin/km-talk by pc/voice/install.sh.
+set -uo pipefail
+STATE="$HOME/.kashmoni/voice"
+TOK_FILE="$STATE/token"
+CFG="$STATE/config.json"
+PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -1)
+[ -n "$PORT" ] || PORT=8790
+
+fail() {  # fail "message"
+  echo "km-talk: $1" >&2
+  command -v notify-send >/dev/null && notify-send -a "Kash Moni" -u critical "Kash Moni" "$1"
+  exit 1
+}
+
+[ -r "$TOK_FILE" ] || fail "Voice service is not installed (no $TOK_FILE). Run pc/voice/install.sh first."
+
+wake() {
+  local tok; tok=$(cat "$TOK_FILE")
+  curl -fsS -m 6 -X POST -H "Content-Type: application/json" -H "X-KM-Token: $tok" \
+       -d '{}' "http://127.0.0.1:$PORT/wake" 2>/dev/null
+}
+
+if ! out=$(wake) || [ "${out#*\"ok\": true}" = "$out" ]; then
+  # Not answering: try to start the service once, then ask again.
+  echo "km-talk: voice service not answering, starting it" >&2
+  systemctl --user start kashmoni-voice 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8; do
+    sleep 1
+    if out=$(wake); then break; fi
+  done
+  if ! out=$(wake); then
+    fail "Voice service did not start. Try: systemctl --user status kashmoni-voice"
+  fi
+fi
+exit 0

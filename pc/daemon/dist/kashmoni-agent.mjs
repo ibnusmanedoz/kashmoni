@@ -1870,9 +1870,13 @@ var PLATFORM = {
   http: (url, opts) => fetch(url, opts)
 };
 var busy = false;
+var turnAC = null;
+var cancelled = false;
 async function turn(text, emit) {
   chat.messages.push({ role: "user", content: text });
   const ac = new AbortController();
+  turnAC = ac;
+  cancelled = false;
   const st = { draft: null, raw: "", spokenAt: 0 };
   const sayMore = (raw, end) => {
     if (raw.length < st.spokenAt) st.spokenAt = 0;
@@ -1916,6 +1920,13 @@ async function turn(text, emit) {
   } catch (e) {
     error = e && e.message ? e.message : String(e);
   }
+  if (cancelled || ac.signal.aborted) {
+    fixDangling(chat);
+    saveChat();
+    log("turn cancelled (barge-in)");
+    turnAC = null;
+    return { error: "", finalText: st.raw, cancelled: true };
+  }
   fixDangling(chat);
   const last = [...chat.messages].reverse().find((m) => m.role === "assistant");
   const finalText = last && typeof last.content === "string" ? last.content : "";
@@ -1928,6 +1939,7 @@ async function turn(text, emit) {
     sayMore(finalText, true);
   }
   saveChat();
+  turnAC = null;
   return { error, finalText };
 }
 function json(res, code, obj) {
@@ -1950,6 +1962,16 @@ var server = http.createServer(async (req, res) => {
   const u = new URL(req.url, "http://127.0.0.1");
   if (req.headers["x-km-agent-token"] !== TOKEN) return json(res, 401, { error: "unauthorized" });
   if (req.method === "GET" && u.pathname === "/health") return json(res, 200, { ok: true, busy, pid: process.pid, version: VERSION });
+  if (req.method === "POST" && u.pathname === "/cancel") {
+    if (!busy || !turnAC) return json(res, 200, { ok: true, busy: false });
+    cancelled = true;
+    try {
+      turnAC.abort();
+    } catch {
+    }
+    log("cancel requested (barge-in)");
+    return json(res, 200, { ok: true, busy: true });
+  }
   if (req.method === "POST" && u.pathname === "/reset") {
     if (busy) return json(res, 409, { error: "busy" });
     chat = { id: "voice", title: "Voice", created: Date.now(), updated: Date.now(), messages: [] };
