@@ -102,7 +102,7 @@ const DEFAULTS = {
   comparePrices: "Claude Opus 5.5 | 4 | 20\nClaude Sonnet 5.5 | 2 | 10\nGPT-5 | 1.25 | 10",
   helperUrl: "http://127.0.0.1:8765",
   helperToken: "",
-  confirmMode: "never",
+  confirmMode: "safe",             // "safe" = ask before anything that changes something; "always" = ask for every tool call. There is no "never".
   pick: "auto",                 // model picker choice: "auto" (free for chat, main model for tasks) or a model id
   freeModel: "openrouter/free",
   quickModels: "",
@@ -154,8 +154,9 @@ const openSteps = new Set();
 async function load() {
   const s = native.loadState();
   settings = { ...DEFAULTS, ...(s.km_settings || {}) };
-  // v1.5: full permission is the default (the user asked for no prompts). Switch old installs once.
-  if (!settings.permV2) { settings.confirmMode = "never"; settings.permV2 = 1; setTimeout(() => saveStore(), 0); }
+  // 2027-01: approval is always on. "never" (full permission) and "risky" (blocklist) are gone;
+  // old installs move to "safe": read-only tools run, everything that changes something asks.
+  if (!["safe", "always"].includes(settings.confirmMode)) { settings.confirmMode = "safe"; settings.permV3 = 1; setTimeout(() => saveStore(), 0); }
   // 2026-12-30: "price" sort sent every call to the cheapest endpoint (often an obscure, queued one) and
   // made replies take minutes. Old installs go back to OpenRouter's own balancing; the option stays.
   if (!settings.provSortV2) { if (settings.providerSort === "price") settings.providerSort = "default"; settings.provSortV2 = 1; setTimeout(() => saveStore(), 0); }
@@ -597,9 +598,7 @@ async function openDocument(a) {
   // Android app: native full-screen viewer (pinch zoom + Save / Share bar)
   if (PLATFORM.openPreview && PLATFORM.openPreview(url, a.title || "")) return;
   if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) { chrome.tabs.create({ url }); return; }
-  try {
-    await PLATFORM.runTool("open_url", { url }, { settings, confirm: async () => true, http: PLATFORM.http });
-  } catch (e) { /* fall back below */ }
+  // opening the preview the user asked to see is not a gated action - open it directly
   if (PLATFORM.showBrowser) PLATFORM.showBrowser();
   else if (PLATFORM.openExternal) PLATFORM.openExternal(url);
 }
@@ -2927,6 +2926,9 @@ async function create3dTool(args) {
   };
 }
 async function uploadPathWrite(path, content) {
+  // a file on the user's disk: same approval as any other write (asked once, right here)
+  const ok = await confirmAction(`Save a generated file to the workspace: \`${path}\` (${content.length} characters)`, current);
+  if (!ok) throw new Error("the user did not approve saving the file");
   const r = await PLATFORM.runTool("write_file", { path, content }, { settings, http: PLATFORM.http, confirm: async () => true });
   const j = typeof r === "string" ? JSON.parse(r) : r;
   if (!j.ok) throw new Error(j.error || "write failed");
@@ -3091,7 +3093,8 @@ function wireConnections() {
     out.className = "hint"; out.textContent = "Testing…";
     try {
       const r = await PLATFORM.runTool("call_api", { connection: c.name || "x", method: "GET", path: c.test || "/" },
-        { settings: { connections: [{ ...c, name: c.name || "x" }], confirmMode: "never" }, http: PLATFORM.http, confirm: async () => true });
+        // the user just clicked "Test" for this connection: that click is the approval
+        { settings: { connections: [{ ...c, name: c.name || "x" }], confirmMode: "safe" }, http: PLATFORM.http, confirm: async () => true });
       const ok = /^HTTP 2\d\d/.test(r);
       out.className = "hint " + (ok ? "ok" : "bad");
       out.textContent = (ok ? "Works! " : "Problem: ") + r.slice(0, 300);

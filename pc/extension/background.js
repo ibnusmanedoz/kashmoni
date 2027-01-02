@@ -30,6 +30,34 @@ let relayRunning = false;
 async function relaySettings() {
   try { const o = await chrome.storage.local.get(["km_settings"]); return o.km_settings || {}; } catch { return {}; }
 }
+// Ask in the browser when a relayed job was not approved by voice: a notification with Approve / Deny.
+// No answer within 90 s, or notifications unavailable -> refused (fail closed).
+function askFromNotification(tool, question) {
+  return new Promise((resolve) => {
+    if (!chrome.notifications) return resolve(false);
+    const id = "km-relay-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    let done = false;
+    const finish = (v) => {
+      if (done) return; done = true;
+      clearTimeout(timer);
+      chrome.notifications.onButtonClicked.removeListener(onBtn);
+      chrome.notifications.onClicked.removeListener(onClick);
+      chrome.notifications.clear(id).catch(() => {});
+      resolve(v);
+    };
+    const onBtn = (nid, idx) => { if (nid === id) finish(idx === 0); };
+    const onClick = (nid) => { if (nid === id) finish(true); };
+    const timer = setTimeout(() => finish(false), 90000);
+    chrome.notifications.onButtonClicked.addListener(onBtn);
+    chrome.notifications.onClicked.addListener(onClick);
+    chrome.notifications.create(id, {
+      type: "basic", iconUrl: "icon.png", requireInteraction: true, priority: 2,
+      title: "Kash Moni wants to: " + String(tool).replace(/_/g, " "),
+      message: String(question || "").slice(0, 180),
+      buttons: [{ title: "Approve" }, { title: "Deny" }],
+    }, () => { if (chrome.runtime.lastError) finish(false); });
+  });
+}
 async function startBrowserRelay() {
   if (relayRunning) return;
   relayRunning = true;
@@ -46,8 +74,10 @@ async function startBrowserRelay() {
       if (!job || !job.id) continue;
       let ans;
       try {
-        // The voice turn is the user's own request; the daemon has already asked out loud where needed.
-        const out = await runTool(job.name, job.args || {}, { settings, http: fetch, helperOk: true, confirm: async () => true });
+        // A job is only auto-approved when the voice daemon says its spoken gate passed (job.approved === "voice").
+        // Anything else asks the user right here, with a notification that has Approve / Deny buttons.
+        const confirm = job.approved === "voice" ? async () => true : (q) => askFromNotification(job.name, q);
+        const out = await runTool(job.name, job.args || {}, { settings, http: fetch, helperOk: true, confirm });
         ans = { ok: true, result: typeof out === "string" ? out : JSON.stringify(out) };
       } catch (e) {
         ans = { ok: false, error: String((e && e.message) || e) };

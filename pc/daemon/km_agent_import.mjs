@@ -98,7 +98,7 @@ console.log("Imported into " + DIR);
 say("apiKey", s.apiKey ? "set (" + String(s.apiKey).length + " chars)" : "MISSING");
 say("helper", (s.helperUrl || "?") + (s.helperToken ? " token set" : " token MISSING"));
 say("model", s.model || "(none)");
-say("confirmMode", s.confirmMode || "risky");
+say("confirmMode", s.confirmMode === "always" ? "always" : "safe");
 say("memories", (s.memories || []).length);
 say("chats", chats ? Object.keys(chats).length : 0);
 say("connections", Object.keys(s.connections || {}).length);

@@ -160,10 +160,6 @@ export function connectionsPrompt(settings) {
     "\nFor git over HTTPS with GitHub use: git push https://x-access-token:$GITHUB_TOKEN@github.com/OWNER/REPO.git (never echo the token).";
 }
 
-// ------------------------------------------------------------------ risk checks
-export const RISKY_WORDS = /\b(buy|pay|payment|purchase|checkout|check out|place order|order now|subscribe|delete|remove|send|submit|confirm|transfer|withdraw|publish|post|tweet|sign up|register|unsubscribe|deactivate|close account|cancel (my )?(account|subscription|order)|donate|book now|reserve)\b/i;
-export const RISKY_CMD = /(\brm\s+-[a-z]*[rf]|\bsudo\b|\bmkfs|\bdd\s+if=|\bshutdown\b|\breboot\b|\bgit\s+push\b|\bnpm\s+publish\b|\bchmod\s+-R\b|\bchown\b|>\s*\/dev\/|\bcurl\b[^|]*\|\s*(ba)?sh|\bwget\b[^|]*\|\s*(ba)?sh|:\(\)\s*\{)/i;
-
 // ------------------------------------------------------------------ helpers
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal && signal.aborted) { reject(new DOMException("Stopped", "AbortError")); return; }
@@ -538,20 +534,44 @@ export function htmlToText(html) {
   return { title, text, links };
 }
 
+// ------------------------------------------------------------------ approval gate
+// Deny by default. ONLY this short list of read-only tools runs without asking.
+// Everything else (clicking, typing, running commands, writing/editing/deleting files,
+// API calls, opening URLs, generating images...) asks the user first - every single time.
+// There is no "never ask" and no "only risky ones" mode any more: confirmMode is either
+// "safe" (the default) or "always". Any other value, or a missing one, counts as "safe".
+export const SAFE_TOOLS = new Set([
+  "list_tabs", "read_page", "screenshot", "console_logs", "network_log", "get_response_body",
+  "wait", "web_search", "fetch_url", "workspace_info", "read_file", "list_files",
+  "process_logs", "show_diff", "preview_document", "repo_map",
+]);
+export function needsApproval(name, args) {
+  if (!SAFE_TOOLS.has(name)) return true;
+  return name === "repo_map" && !!(args && args.write);   // repo_map writes REPO-MAP.md when write is set
+}
+export function actionText(name, args) {
+  const a = args || {};
+  const what = {
+    run_command: "run this command", start_process: "start this process",
+    write_file: "write (or overwrite) a file", edit_file: "edit a file", delete_path: "DELETE this",
+    click: "click", type_text: "type", press_key: "press a key", open_url: "open this URL",
+  }[name] || `use "${name}"`;
+  const body = (name === "run_command" || name === "start_process")
+    ? "```\n" + String(a.command || "") + "\n```"
+    : "`" + String(a.path || a.url || clip(JSON.stringify(a), 400)) + "`";
+  return `Kash Moni wants to ${what}:\n\n${body}`;
+}
+
 // ------------------------------------------------------------------ executor
 // ctx: { settings, signal, confirm(question) -> Promise<boolean>, log(text) }
 export async function runTool(name, args, ctx) {
-  const confirmMode = ctx.settings.confirmMode || "risky";
-  const ask = async (q, risky) => {
-    if (confirmMode === "never") return;
-    if (confirmMode === "risky" && !risky) return;
-    const ok = await ctx.confirm(q);
-    if (!ok) throw new Error("The user said NO to this action. Do not retry it; ask the user what to do instead.");
-  };
-  const isAction = !["list_tabs", "read_page", "screenshot", "console_logs", "network_log", "get_response_body", "wait",
-    "web_search", "fetch_url", "workspace_info", "read_file", "list_files", "process_logs"].includes(name);
-  if (confirmMode === "always" && isAction) await ask(`Allow **${name}**?\n\n\`${clip(JSON.stringify(args), 400)}\``, true);
-  const always = confirmMode === "always";
+  args = args || {};
+  const mode = (ctx.settings || {}).confirmMode === "always" ? "always" : "safe";
+  if (mode === "always" || needsApproval(name, args)) {
+    let ok = false;
+    if (typeof ctx.confirm === "function") { try { ok = (await ctx.confirm(actionText(name, args))) === true; } catch { ok = false; } }
+    if (!ok) throw new Error(`Refused: "${name}" needs the user's explicit approval and it was not given (or there was nobody to ask). Nothing was done. Do not retry it; tell the user.`);
+  }
 
   switch (name) {
     // ---------------- browser
@@ -584,8 +604,6 @@ export async function runTool(name, args, ctx) {
     case "click": {
       const t = await resolveTab(args.tab_id);
       const d = await inPage(t.id, pageDescribe, [String(args.element)]);
-      const risky = RISKY_WORDS.test(d.text) || (d.type === "submit" && (d.formMethod === "post" || d.formHasPassword));
-      if (!always) await ask(`Kash Moni wants to click **"${d.text || d.tag}"** on ${new URL(t.url).host}. Allow?`, risky);
       await inPage(t.id, pageClick, [String(args.element)]);
       await sleep(600);
       await waitForLoad(t.id, 8000);
@@ -595,7 +613,6 @@ export async function runTool(name, args, ctx) {
     case "type_text": {
       const t = await resolveTab(args.tab_id);
       const d = await inPage(t.id, pageDescribe, [String(args.element)]);
-      if (args.press_enter && !always) await ask(`Kash Moni wants to type and press **Enter** (submits the form) on ${new URL(t.url).host}. Allow?`, d.formMethod === "post" || d.formHasPassword);
       const r = await inPage(t.id, pageType, [String(args.element), String(args.text ?? ""), args.clear !== false]);
       if (args.press_enter) { await pressKey(t.id, "Enter"); await sleep(800); await waitForLoad(t.id, 8000); }
       return `Typed into ${d.tag}. Value now: "${r.value}"${args.press_enter ? " and pressed Enter." : ""}`;
@@ -607,10 +624,6 @@ export async function runTool(name, args, ctx) {
     }
     case "press_key": {
       const t = await resolveTab(args.tab_id);
-      if (args.key === "Enter" && !always) {
-        const focusRisk = await inPage(t.id, () => { const f = document.activeElement && (document.activeElement.form || document.activeElement.closest("form")); return !!f && ((f.getAttribute("method") || "get").toLowerCase() === "post" || !!f.querySelector("input[type=password]")); });
-        await ask(`Kash Moni wants to press **Enter** (may submit a form) on ${new URL(t.url).host}. Allow?`, focusRisk);
-      }
       await pressKey(t.id, args.key);
       await sleep(300);
       return `Pressed ${args.key}.`;
@@ -744,7 +757,6 @@ export async function runTool(name, args, ctx) {
     // ---------------- workspace
     case "workspace_info": return clip(await helper(ctx, "info"));
     case "run_command": {
-      if (!always) await ask(`Kash Moni wants to run:\n\n\`\`\`\n${args.command}\n\`\`\``, RISKY_CMD.test(args.command));
       ctx.log && ctx.log(`$ ${args.command}`);
       return redact(ctx.settings, clip(await helper(ctx, "run", { command: args.command, cwd: args.cwd || "", timeout: args.timeout || 120, env: connectionEnv(ctx.settings) })));
     }
@@ -789,11 +801,9 @@ export async function runTool(name, args, ctx) {
       };
     }
     case "delete_path": {
-      if (!always) await ask(`Kash Moni wants to delete **${args.path}** from your workspace. Allow?`, true);
       return clip(await helper(ctx, "delete", args));
     }
     case "start_process": {
-      if (!always) await ask(`Kash Moni wants to start:\n\n\`\`\`\n${args.command}\n\`\`\``, RISKY_CMD.test(args.command));
       return redact(ctx.settings, clip(await helper(ctx, "start", { ...args, env: connectionEnv(ctx.settings) })));
     }
     case "process_logs": return redact(ctx.settings, clip(await helper(ctx, "logs", args)));
@@ -851,7 +861,6 @@ export async function runTool(name, args, ctx) {
       const c = connectionList(ctx.settings).find((x) => x.name.toLowerCase() === String(args.connection || "").toLowerCase());
       if (!c) throw new Error(`No connection named "${args.connection}". Connected: ${connectionList(ctx.settings).map((x) => x.name).join(", ") || "none"}`);
       const method = String(args.method || "GET").toUpperCase();
-      if (method === "DELETE" && !always) await ask(`Kash Moni wants to **DELETE** \`${args.path}\` on ${c.name}. Allow?`, true);
       let url = /^https?:\/\//.test(args.path) ? args.path : (c.baseUrl || "").replace(/\/$/, "") + "/" + String(args.path || "").replace(/^\//, "");
       if (!url.startsWith((c.baseUrl || "").replace(/\/$/, ""))) throw new Error("Full URLs must start with the connection's base URL.");
       if (args.query && typeof args.query === "object") {

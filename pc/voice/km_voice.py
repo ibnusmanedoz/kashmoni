@@ -13,13 +13,15 @@ HTTP (127.0.0.1:<port>, header X-KM-Token or ?token=):
   GET  /status                     state + config summary
   POST /say      {text, wait}      speak text (wait=1 blocks until played)
   POST /listen   {max_s, ...}      record one utterance and transcribe it
-  POST /confirm  {question}        speak a question, listen, return yes/no
+  POST /approve  {question, code}  the ONLY approval: held push-to-talk key + "approve <code>"
+  POST /confirm  (retired, always 410: spoken yes/no is not accepted)
   POST /wake                       trigger a turn without the wake word (hotkey)
   POST /stop                       cut the answer off (barge-in / mute)
   GET  /events?since=N             recent events (wake, transcript, ...)
 
 Config: ~/.kashmoni/voice/config.json (created on first run).
 """
+import ctypes
 import json
 import math
 import os
@@ -90,14 +92,16 @@ DEFAULTS = {
     "barge_in": True,                  # wake word while it is talking cuts the answer off
     "barge_in_score": 0.8,             # wake score sure enough to interrupt mid-sentence
     "barge_in_min_ms": 700,            # ignore a hit in the first moments of an answer
-    "voiceprint_enforce": False,       # only answer the enrolled voice (km_enroll.py turns this on)
+    "voiceprint_enforce": True,        # only answer the enrolled voice (km_enroll.py --off disables it for turns; approvals always check)
     "voiceprint_path": str(STATE / "voiceprint.npz"),
     "voiceprint_model": str(VOICE_ROOT / "models" / "campplus_sv_en.onnx"),
     "voiceprint_threshold": 0.55,      # cosine similarity needed to count as the enrolled voice
+    "approve_min_score": 0.65,         # voiceprint score required for an approval (never below the above)
+    "approve_wait_key_s": 25,          # how long /approve waits for the push-to-talk key to go down
+    "approve_max_s": 8,                # longest approval utterance
+    "ptt_binding": "<Super>k",         # must match the desktop hotkey that runs km-talk
 }
 
-YES = r"\b(yes|yeah|yep|yup|ya|go ahead|go for it|do it|please do|proceed|confirm|confirmed|approved?|ok|okay|sure|alright|affirmative|carry on|continue)\b"
-NO = r"\b(no|nope|nah|don'?t|do not|stop|cancel|abort|never|nevermind|never mind|negative|wait|hold on|not now|deny|denied)\b"
 
 
 def _now():
@@ -407,6 +411,81 @@ class VoicePrint:
             return None
 
 
+class PttKey:
+    """Is the push-to-talk key held down right now?
+
+    Reads the X11 keyboard map with XQueryKeymap (libX11 through ctypes).  down() returns
+    True (held), False (up) or None when it cannot tell at all (no libX11 / no X display,
+    e.g. a Wayland session).  Approval code treats None as "not verified" and refuses.
+    """
+
+    MODS = {
+        "super": ("Super_L", "Super_R"), "mod4": ("Super_L", "Super_R"),
+        "ctrl": ("Control_L", "Control_R"), "control": ("Control_L", "Control_R"),
+        "alt": ("Alt_L", "Alt_R"), "shift": ("Shift_L", "Shift_R"),
+    }
+
+    def __init__(self, binding):
+        self.ok = False
+        self.error = None
+        self.x11 = None
+        self.dpy = None
+        self.key = 0
+        self.mods = []
+        try:
+            mods = [m.lower() for m in re.findall(r"<([^>]+)>", binding or "")]
+            key = re.sub(r"<[^>]+>", "", binding or "").strip().lower()
+            if not key:
+                raise ValueError(f"no key in binding {binding!r}")
+            x11 = ctypes.CDLL("libX11.so.6")
+            x11.XOpenDisplay.restype = ctypes.c_void_p
+            x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            x11.XStringToKeysym.restype = ctypes.c_ulong
+            x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+            x11.XKeysymToKeycode.restype = ctypes.c_uint
+            x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ubyte)]
+            # the service has no terminal of its own: fall back to the usual X11 display
+            disp = (os.environ.get("DISPLAY") or ":0").encode()
+            dpy = x11.XOpenDisplay(disp)
+            if not dpy:
+                raise RuntimeError("cannot open the X display")
+
+            def kc(name):
+                return int(x11.XKeysymToKeycode(dpy, x11.XStringToKeysym(name.encode())))
+
+            self.key = kc(key)
+            if not self.key:
+                raise ValueError(f"unknown key {key!r}")
+            for m in mods:
+                if m not in self.MODS:
+                    raise ValueError(f"unknown modifier {m!r}")
+                self.mods.extend(c for c in (kc(n) for n in self.MODS[m]) if c)
+            self.x11, self.dpy, self.ok = x11, dpy, True
+            log(f"push-to-talk key: {binding} (keycode {self.key}, mods {self.mods})")
+        except Exception as e:  # noqa: BLE001
+            self.error = str(e)
+            log("push-to-talk key check unavailable:", e)
+
+    def down(self):
+        """True = held down, False = up, None = cannot tell."""
+        if not self.ok:
+            return None
+        try:
+            buf = (ctypes.c_ubyte * 32)()
+            self.x11.XQueryKeymap(self.dpy, buf)
+            b = bytes(buf)
+            held = bool(b[self.key >> 3] & (1 << (self.key & 7)))
+            if not held:
+                return False
+            if not self.mods:
+                return True
+            return any(bool(b[c >> 3] & (1 << (c & 7))) for c in self.mods)
+        except Exception as e:  # noqa: BLE001
+            log("push-to-talk poll failed:", e)
+            return None
+
+
 # ------------------------------------------------------------------------ mic
 class Biquad:
     """One 2nd-order IIR section, run sample by sample (keeps its state between frames)."""
@@ -565,6 +644,8 @@ class VoiceService:
         self.turn_active = False                # a /turn request to the daemon is in flight
         self.vp = VoicePrint(cfg)
         self.vp_score = None
+        self.ptt = PttKey(cfg.get("ptt_binding", "<Super>k"))
+        self.in_confirm = False                 # an /approve is running: the mic belongs to it
         threading.Thread(target=self._load_whisper, daemon=True).start()
         threading.Thread(target=self._load_wake, daemon=True).start()
         if self.pkeys:
@@ -948,20 +1029,53 @@ class VoiceService:
         except Exception:  # noqa: BLE001
             return False
 
-    def voice_ok(self, audio, why=""):
-        """True unless a voiceprint is enrolled+enforced and this clip is someone else."""
-        if not self.cfg.get("voiceprint_enforce", False) or not self.vp.ready:
+    def voice_ok(self, audio, why="", strict=False):
+        """True if this clip is (or is allowed to be) the enrolled voice.
+
+        strict=True is used for approvals and fails closed: no voiceprint enrolled, no score
+        (clip too short) or a score below approve_min_score all mean False.
+        """
+        if not strict and not self.cfg.get("voiceprint_enforce", True):
+            return True
+        thr = float(self.cfg.get("voiceprint_threshold", 0.55))
+        if strict:
+            thr = max(thr, float(self.cfg.get("approve_min_score", 0.65)))
+        if not self.vp.ready:
+            if strict:
+                log(f"voiceprint: refused {why} - not enrolled")
+                return False
+            log("voiceprint: not ready, clip not checked")
             return True
         sc = self.vp.score(audio)
         if sc is None:
+            if strict:
+                log(f"voiceprint: refused {why} - no score")
+                self.push("voiceprint", ok=False, score=None)
+                return False
             return True
         self.vp_score = sc
-        thr = float(self.cfg.get("voiceprint_threshold", 0.55))
         if sc < thr:
             log(f"voiceprint: rejected {why} (score {sc:.2f} < {thr})")
             self.push("voiceprint", score=round(sc, 3), ok=False)
             return False
+        log(f"voiceprint: ok {why} (score {sc:.2f} >= {thr})")
         return True
+
+    def _watch_ptt(self):
+        """Background watcher: while the approval clip is being recorded, note if the
+        push-to-talk key is let go.  Returns a dict with run/at/thread."""
+        rel = {"run": True, "at": None}
+
+        def run():
+            while rel["run"]:
+                if self.ptt.down() is not True:
+                    rel["at"] = time.time()
+                    return
+                time.sleep(0.02)
+
+        rel["thread"] = threading.Thread(target=run, daemon=True)
+        rel["thread"].start()
+        return rel
 
     def _serve(self, req, first_frame):
         try:
@@ -1053,38 +1167,77 @@ class VoiceService:
                     self.set_state("thinking")
                     threading.Thread(target=self.send_turn, args=(text,), daemon=True).start()
                 req.result = ""
-            elif req.kind == "confirm":
-                q = str(req.kw["question"])
-                deadline = time.time() + float(req.kw.get("total_s", 18))
-                ans, text = None, ""
-                for attempt in range(3):
-                    if attempt and time.time() > deadline:
-                        break
+            elif req.kind == "approve":
+                # The only accepted approval: the push-to-talk key physically held down for the
+                # whole answer, the enrolled voice, and exactly the words "approve <code>".
+                # The code word is spoken by Kash from the screen - it is never read out loud by
+                # us, so the microphone cannot pick it up from the prompt.
+                q = str(req.kw.get("question") or "Kash needs your approval.")
+                code = re.findall(r"[a-z]+", str(req.kw.get("code") or "").lower())
+                want = ["approve"] + code
+                ans, text, why = False, "", "no answer"
+                self.in_confirm = True
+                try:
                     self.set_state("confirm")
-                    self.speaker.say(q if attempt == 0 else "Please answer yes or no. " + q, wait=True)
+                    self.push("approve", question=q, code=" ".join(code), stage="ask")
+                    self.speaker.say(
+                        q + " To approve, hold the push-to-talk key down and say: approve, "
+                        "then the code word shown on your screen.", wait=True)
                     self.drain_mic(0.45)
-                    self.set_state("listening")
-                    audio = self.record(max_s=req.kw.get("max_s", 8), silence_s=0.7,
-                                        wait_start_s=req.kw.get("wait_start_s", 6.0))
-                    text = self.transcribe(audio)
-                    if text and not self.voice_ok(audio, "confirm"):
-                        text = ""
-                    lvl = speech_level(audio)
-                    if lvl < float(req.kw.get("min_level", 0.05)):
-                        log(f"confirm: no clear voice (level {lvl:.3f})")
-                        text = ""
-                        continue
-                    if text and looks_like_echo(text, q):
-                        log("confirm: ignored echo:", repr(text))
-                        text = ""
-                        continue
-                    c = yes_no(text)
-                    if c is not None:
-                        ans = c
-                        break
-                log(f"confirm: {q[:70]!r} heard {text!r} -> {ans}")
-                req.result = {"answer": ans, "text": text}
-                self.push("confirm", question=q, heard=text, answer=ans)
+                    if not code:
+                        why = "no code word given"
+                    elif not self.ptt.ok:
+                        why = "push-to-talk key cannot be checked on this display (X11 needed)"
+                    elif not self.vp.ready:
+                        why = "voiceprint is not enrolled yet (run km_enroll.py)"
+                    if why:
+                        log("approve: refused -", why)
+                        self.speaker.say("Approval refused. " + why, wait=True)
+                    else:
+                        self.set_state("listening")
+                        t_end = time.time() + float(
+                            req.kw.get("wait_key_s") or self.cfg.get("approve_wait_key_s", 25))
+                        while time.time() < t_end:
+                            if self.ptt.down():
+                                break
+                            time.sleep(0.02)
+                        if self.ptt.down() is not True:
+                            why = "push-to-talk key was never held down"
+                        else:
+                            rel = self._watch_ptt()
+                            try:
+                                audio = self.record(
+                                    max_s=float(req.kw.get("max_s") or self.cfg.get("approve_max_s", 8)),
+                                    silence_s=0.6, wait_start_s=req.kw.get("wait_start_s", 3.0))
+                            finally:
+                                rel["run"] = False
+                                rel["thread"].join(1.0)
+                            still = self.ptt.down() is True
+                            text = self.transcribe(audio) if audio is not None and len(audio) else ""
+                            lvl = speech_level(audio)
+                            if not still or rel["at"] is not None:
+                                why = "push-to-talk key was released before the answer finished"
+                            elif lvl < float(req.kw.get("min_level", 0.05)):
+                                why = f"no clear voice (level {lvl:.3f})"
+                            elif not text:
+                                why = "nothing heard"
+                            elif looks_like_echo(text, q):
+                                why = "only the echo of the prompt"
+                            elif not self.voice_ok(audio, "approve", strict=True):
+                                why = "voice does not match the enrolled voiceprint"
+                            elif re.findall(r"[a-z0-9']+", text.lower()) != want:
+                                why = f"heard {text!r}, needed 'approve {' '.join(code)}'"
+                            else:
+                                ans, why = True, "ok"
+                finally:
+                    self.in_confirm = False
+                log(f"approve: {q[:70]!r} code={' '.join(code)} heard {text!r} -> {ans} ({why})")
+                req.result = {"answer": ans, "text": text, "reason": why}
+                self.push("approve", question=q, heard=text, answer=ans, reason=why)
+                if ans:
+                    self.speaker.say("Approved.", wait=True)
+                else:
+                    self.speaker.say("Not approved.", wait=True)
                 self.set_state("idle")
         except Exception as e:  # noqa: BLE001
             log("serve failed:", repr(e))
@@ -1101,6 +1254,9 @@ class VoiceService:
         return req.result
 
     def wake_now(self):
+        if self.in_confirm:
+            # the press that answers an approval is not a wake request
+            return {"ok": True, "ignored": "approval in progress"}
         if self.speaker.speaking or self.speaker.q:
             # the hotkey also works as "shut up, listen to me"
             self.barge.set()
@@ -1215,10 +1371,6 @@ def speech_level(audio):
     return float(np.sqrt((x[:n].reshape(-1, 1280) ** 2).mean(axis=1)).max())
 
 
-YES_WORDS = {"yes", "yeah", "yep", "yup", "ya", "ok", "okay", "sure", "correct", "affirmative",
-             "confirm", "confirmed", "approve", "approved", "definitely", "absolutely", "alright"}
-NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "negative", "never", "not"}
-
 
 # --- wake phrase matching by sound, not spelling -------------------------
 # Whisper writes "Hey Kash" as "Hey cash", "hey catch", "Hey coach", "hey kosh" ... so
@@ -1316,31 +1468,6 @@ def _skel_near(got, want):
     return a[0] in _FIRST_CONFUSE.get(b[0], set())
 
 
-def yes_no(text):
-    """Strict yes/no for confirmations: a short reply that starts with yes or no."""
-    ws = re.findall(r"[a-z']+", (text or "").lower())
-    if not ws or len(ws) > 8:
-        return None
-    # whisper sometimes prepends a stray word ("Hello yes."), so look at the first words
-    for w in ws[:3]:
-        if w in YES_WORDS:
-            return True
-        if w in NO_WORDS:
-            return False
-    return None
-
-
-def classify(text):
-    t = (text or "").lower().strip(" .,!")
-    if not t:
-        return "unknown"
-    if re.search(NO, t) and not re.search(r"\bno problem\b", t):
-        return "no"
-    if re.search(YES, t):
-        return "yes"
-    return "unknown"
-
-
 # ----------------------------------------------------------------------- http
 class Handler(BaseHTTPRequestHandler):
     svc = None  # set at startup
@@ -1383,7 +1510,12 @@ class Handler(BaseHTTPRequestHandler):
                                "voiceprint": {"ready": s.vp.ready, "error": s.vp.error,
                                               "enforce": bool(s.cfg.get("voiceprint_enforce")),
                                               "threshold": s.cfg.get("voiceprint_threshold"),
-                                              "last_score": None if s.vp_score is None else round(s.vp_score, 3)}})
+                                              "last_score": None if s.vp_score is None else round(s.vp_score, 3)},
+                               "approve": {"ptt_checkable": s.ptt.ok, "ptt_error": s.ptt.error,
+                                           "ptt_binding": s.cfg.get("ptt_binding"),
+                                           "in_confirm": s.in_confirm,
+                                           "min_score": max(float(s.cfg.get("voiceprint_threshold", 0.55)),
+                                                            float(s.cfg.get("approve_min_score", 0.65)))}})
         if path == "/events":
             n = 0
             for part in qs.split("&"):
@@ -1417,10 +1549,26 @@ class Handler(BaseHTTPRequestHandler):
             res = s.ask_mic("listen", timeout=float(d.get("max_s", 15)) + 40, **kw)
             return self._json({"ok": True, **(res or {})})
         if path == "/confirm":
-            q = d.get("question") or "Shall I go ahead?"
-            res = s.ask_mic("confirm", timeout=90, question=q, max_s=d.get("max_s", 8),
-                            wait_start_s=d.get("wait_start_s", 6.0))
-            return self._json({"ok": True, **(res or {})})
+            # retired on purpose: a spoken "yes" is not proof of anything. Approvals need
+            # /approve (held push-to-talk key + "approve <code word>" + enrolled voice).
+            return self._json({"ok": False, "answer": False, "text": "", "error":
+                               "voice confirmations are disabled - use /approve"}, 410)
+        if path == "/approve":
+            q = str(d.get("question") or "Kash needs your approval.")
+            code = " ".join(re.findall(r"[a-z]+", str(d.get("code") or "").lower()))
+            if not code or len(code.split()) > 3:
+                return self._json({"ok": False, "answer": False, "error":
+                                   "code must be 1-3 plain lowercase words"}, 400)
+            wait_key = float(d.get("wait_key_s") or s.cfg.get("approve_wait_key_s", 25))
+            res = s.ask_mic("approve", timeout=float(d.get("timeout_s") or wait_key + 45),
+                            question=q, code=code, wait_key_s=wait_key,
+                            max_s=d.get("max_s", s.cfg.get("approve_max_s", 8)))
+            res = res or {}
+            if "error" in res and "answer" not in res:
+                return self._json({"ok": False, "answer": False, "text": "", **res}, 504)
+            return self._json({"ok": True, "answer": res.get("answer") is True,
+                               "text": res.get("text") or "", "reason": res.get("reason") or "",
+                               "code": code})
         if path == "/wake":
             return self._json(s.wake_now())
         if path == "/stop":

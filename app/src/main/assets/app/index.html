@@ -350,9 +350,8 @@ PC over hotspot: start it on the PC with  --host 0.0.0.0  and use http://PC-IP:8
       <h3>Behaviour</h3>
       <label>Ask before actions
         <select id="s-confirmMode" class="field">
-          <option value="never">Never ask - full permission</option>
-          <option value="risky">Only risky ones (pay, send, delete, submit…)</option>
-          <option value="always">Every action</option>
+          <option value="safe">Anything that changes something (recommended)</option>
+          <option value="always">Every tool call, even read-only ones</option>
         </select>
       </label>
       <label>Max steps per task<input id="s-maxSteps" class="field" type="number" min="5" max="200"></label>

@@ -2,7 +2,7 @@
 // Web and workspace tools are shared with the browser extension (shared/tools.js).
 import {
   BROWSER_TOOLS, WEB_TOOLS, WORKSPACE_TOOLS, runTool as sharedRunTool, clip,
-  pageRead, pageDescribe, pageClick, pageType, pageSelect, pageScroll, RISKY_WORDS,
+  pageRead, pageDescribe, pageClick, pageType, pageSelect, pageScroll, needsApproval,
 } from "./shared/tools.js";
 import { native } from "./native.js";
 
@@ -119,14 +119,15 @@ export async function androidRunTool(name, args, ctx) {
     // web + workspace tools are shared with the extension
     return sharedRunTool(name, args, { ...ctx, http: native.http, download: native.download });
   }
-  const mode = ctx.settings.confirmMode || "risky";
-  const ask = async (q, risky) => {
-    if (mode === "never" || (mode === "risky" && !risky)) return;
+  // Ask by default: only the short read-only / safe list runs without asking.
+  const mode = (ctx.settings || {}).confirmMode === "always" ? "always" : "safe";
+  const ask = async (q) => {
     if (!(await ctx.confirm(q))) throw new Error("The user said NO to this action. Do not retry it; ask the user what to do instead.");
   };
   const readOnly = ["read_page", "screenshot", "console_logs", "network_log", "wait", "show_browser"].includes(name);
-  const always = mode === "always";
-  if (always && !readOnly) await ask(`Allow **${name}**?\n\n\`${clip(JSON.stringify(args), 400)}\``, true);
+  if (!readOnly && (mode === "always" || needsApproval(name, args))) {
+    await ask(`Allow **${name}**?\n\n\`${clip(JSON.stringify(args), 400)}\``);
+  }
   // payments are off in the built-in browser too
   if (["click", "type_text", "press_key", "select_option", "run_js"].includes(name)) {
     const pay = await evalRaw(`/checkout|payment|paypal|paystack|flutterwave|stripe/i.test(location.href) || !!document.querySelector('input[autocomplete^="cc-"],input[name*="cardnumber" i],input[name*="cvv" i]')`);
@@ -149,8 +150,6 @@ export async function androidRunTool(name, args, ctx) {
     }
     case "click": {
       const d = await inPage(pageDescribe, [String(args.element)]);
-      const risky = RISKY_WORDS.test(d.text) || (d.type === "submit" && (d.formMethod === "post" || d.formHasPassword));
-      if (!always) await ask(`Kash Moni wants to click **"${d.text || d.tag}"** on ${await host()}. Allow?`, risky);
       await inPage(pageClick, [String(args.element)]);
       await sleep(600);
       const s = await waitForLoad(8000);
@@ -158,7 +157,6 @@ export async function androidRunTool(name, args, ctx) {
     }
     case "type_text": {
       const d = await inPage(pageDescribe, [String(args.element)]);
-      if (args.press_enter && !always) await ask(`Kash Moni wants to type and press **Enter** (submits the form) on ${await host()}. Allow?`, d.formMethod === "post" || d.formHasPassword);
       const r = await inPage(pageType, [String(args.element), String(args.text ?? ""), args.clear !== false]);
       if (args.press_enter) { await inPage(pageKey, ["Enter"]); await sleep(800); await waitForLoad(8000); }
       return `Typed into ${d.tag}. Value now: "${r.value}"${args.press_enter ? " and pressed Enter." : ""}`;
@@ -168,7 +166,6 @@ export async function androidRunTool(name, args, ctx) {
       return `Selected "${r.selected}".`;
     }
     case "press_key": {
-      if (args.key === "Enter" && !always) await ask(`Kash Moni wants to press **Enter** (may submit a form) on ${await host()}. Allow?`, await inPage(formRisk));
       const r = await inPage(pageKey, [String(args.key)]);
       await sleep(400);
       return `Pressed ${args.key}${r.note ? " (" + r.note + ")" : ""}.`;

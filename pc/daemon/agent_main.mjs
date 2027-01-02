@@ -27,10 +27,11 @@ const CFG_PATH = path.join(DIR, "config.json");
 const CFG = JSON.parse(fs.readFileSync(CFG_PATH, "utf8"));
 const settings = (CFG.settings = CFG.settings || {});
 settings.taskWarn = 0;                                  // no "this task is getting expensive" prompts by voice
-// Voice sessions always ask out loud before risky shell/workspace actions ("risky"),
-// whatever the side panel setting says; set "confirmMode" in config.json to override
-// ("never" = no asking, "always" = ask for every tool call).
-settings.confirmMode = CFG.confirmMode || "risky";
+// Approval is built in and cannot be switched off: every tool call that changes anything
+// is put to Kash by voice (held push-to-talk key + "approve <code>"), every time.  "safe"
+// = read-only tools run, everything else asks; "always" = even read-only tools ask.
+// A "never" or "risky" value in config.json is ignored on purpose.
+settings.confirmMode = CFG.confirmMode === "always" ? "always" : "safe";
 const PORT = Number(CFG.port) || 8791;
 const VOICE = String(CFG.voiceUrl || "http://127.0.0.1:8790").replace(/\/$/, "");
 const MODEL = CFG.model || "auto";
@@ -100,28 +101,44 @@ function voiceToken() {
   }
   return "";
 }
+// Easy, different-every-time words: they go on screen and Kash says them back.  Whisper
+// hears these reliably, and two of them cannot be guessed from the prompt.
+const CODE_WORDS = ["apple", "river", "house", "table", "chair", "bread", "water", "stone", "garden", "market",
+  "lemon", "mango", "pepper", "falcon", "bridge", "window", "candle", "morning", "paper", "silver"];
+function approveCode() {
+  const pick = () => CODE_WORDS[Math.floor(Math.random() * CODE_WORDS.length)];
+  const a = pick();
+  let b = pick();
+  while (b === a) b = pick();
+  return a + " " + b;
+}
+function showCode(code, question) {
+  // the spoken prompt only says "the code shown on your screen" - this is where it is shown
+  try {
+    execFile("notify-send", ["-u", "critical", "-a", "Kash Moni AI", "-t", "0", "-i", "dialog-password",
+      "Approve: " + code, question.slice(0, 400)], (err) => { if (err) log("notify-send failed: " + err.message); });
+  } catch (e) { log("notify-send failed: " + e.message); }
+}
 async function askUser(question) {
   const plain = toSpeech(question);
-  // 1. the voice sidecar speaks the question and listens for yes/no
+  const code = approveCode();
+  showCode(code, plain);
+  // The voice sidecar speaks the question and accepts ONE answer: the push-to-talk key held
+  // right down while the enrolled voice says "approve <code>".  A bare "yes", the wrong
+  // voice or an unenrolled voiceprint is refused.  Any error below = not approved.
   try {
-    const r = await fetch(VOICE + "/confirm", {
+    const r = await fetch(VOICE + "/approve", {
       method: "POST", headers: { "Content-Type": "application/json", "X-KM-Token": voiceToken() },
-      body: JSON.stringify({ question: plain }), signal: AbortSignal.timeout(90000),
+      body: JSON.stringify({ question: plain, code }), signal: AbortSignal.timeout(120000),
     });
-    if (r.ok) {
-      const j = await r.json();
-      if (typeof j.answer === "boolean") return j.answer;
-      return false;                                     // sidecar heard no clear yes/no -> refuse
-    }
-  } catch { /* sidecar down */ }
-  // 2. optional desktop dialog (zenity auto-dismissed itself with "Yes" on Zorin here, so it is off by default)
-  if (process.env.KM_CONFIRM_ZENITY === "1" && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
-    const ok = await new Promise((resolve) => {
-      execFile("zenity", ["--question", "--title=Kash Moni AI", "--ok-label=Yes", "--cancel-label=No", "--width=360", "--text=" + question.slice(0, 600)], { timeout: 120000 }, (err) => resolve(!err));
-    }).catch(() => false);
-    if (ok) return true;
+    const j = await r.json().catch(() => ({}));
+    if (j && j.answer === true) return true;
+    log("approval refused:", j.reason || j.error || ("http " + r.status), "code:", code);
+    return false;
+  } catch (e) {
+    log("approval failed (voice sidecar unreachable): " + e.message, "code:", code);
+    return false;                                     // nobody to ask -> refuse (fail closed)
   }
-  return false;                                         // nobody to ask -> refuse (safe)
 }
 
 // ------------------------------------------------------------------ local tools (memories etc.)
@@ -189,7 +206,7 @@ async function browserRelay(name, args) {
   const base = String(settings.helperUrl || "").replace(/\/$/, "");
   const r = await fetch(base + "/browser/call", {
     method: "POST", headers: { "X-KashMoni-Token": settings.helperToken || "", "Content-Type": "application/json" },
-    body: JSON.stringify({ name, args: args || {}, timeout: 75 }), signal: AbortSignal.timeout(90000),
+    body: JSON.stringify({ name, args: args || {}, timeout: 75, approved: "voice" }), signal: AbortSignal.timeout(90000),
   });
   const j = await r.json();
   if (!j.ok) return "Error: " + (j.error || "the browser call failed");

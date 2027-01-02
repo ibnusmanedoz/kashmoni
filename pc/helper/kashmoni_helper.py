@@ -3143,7 +3143,9 @@ def brel_call(data):
         BREL["n"] += 1
         jid = "b%d" % BREL["n"]
         BREL["wait"][jid] = {"ev": ev, "out": None}
-        BREL["q"].append({"id": jid, "name": name, "args": data.get("args") or {}})
+        # approved="voice" only when the voice daemon spoken gate passed for this call;
+        # the side panel then runs the job without asking again (it was just asked out loud).
+        BREL["q"].append({"id": jid, "name": name, "args": data.get("args") or {}, "approved": str(data.get("approved") or "")})
         BREL["lock"].notify_all()
     ev.wait(timeout)
     with BREL["lock"]:
