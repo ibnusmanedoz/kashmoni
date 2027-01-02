@@ -28,6 +28,54 @@ mkdir -p "$DEST" "$UNIT_DIR" "$HOME/.config/autostart"
 install -m 0755 "$HERE/km_voice.py" "$DEST/km_voice.py"
 # The always-on-top waveform pill (stdlib tkinter, runs with the *system* python3).
 install -m 0755 "$HERE/km_wave.py" "$DEST/km_wave.py"
+# Voice print window (vi ses: START READING / NEXT BLOCK / FINISH & SAVE) + its launcher.
+install -m 0755 "$HERE/km_voiceprint.py" "$DEST/km_voiceprint.py"
+install -m 0755 "$HERE/enroll_passage.txt" "$DEST/enroll_passage.txt"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
+cat > "$HOME/.local/bin/km-voiceprint" <<EOF
+#!/usr/bin/env bash
+# Kash Moni voice print window. Pauses the voice service so the mic is free, and always
+# starts it again on exit (trap), even if the window crashes. Log: ~/.kashmoni/voice/voiceprint.log
+set -u
+VOICE="\$HOME/.kashmoni/voice"
+PY="$VENV"
+LOG="\$VOICE/voiceprint.log"
+LOCK="/tmp/km-voiceprint.lock"
+
+exec 9>"\$LOCK"
+if ! flock -n 9; then
+  notify-send "Kash Moni voice print" "The window is already open." 2>/dev/null
+  exit 0
+fi
+
+echo "=== \$(date '+%F %T') launcher start" >>"\$LOG"
+systemctl --user stop kashmoni-voice >>"\$LOG" 2>&1
+finish() {
+  systemctl --user start kashmoni-voice >>"\$LOG" 2>&1
+  echo "=== \$(date '+%F %T') launcher done (exit \$1)" >>"\$LOG"
+}
+trap 'finish \$?' EXIT
+
+"\$PY" "\$VOICE/km_voiceprint.py" >>"\$LOG" 2>&1
+rc=\$?
+if [ \$rc -ne 0 ]; then
+  notify-send "Kash Moni voice print stopped" \
+    "It closed with an error (code \$rc). Details: ~/.kashmoni/voice/voiceprint.log" 2>/dev/null
+fi
+exit \$rc
+EOF
+chmod +x "$HOME/.local/bin/km-voiceprint"
+cat > "$HOME/.local/share/applications/kashmoni-voiceprint.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Kash Moni Voice Print
+Comment=Record your voice print for Kash Moni (button driven)
+Exec=$HOME/.local/bin/km-voiceprint
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;AudioVideo;
+StartupNotify=true
+EOF
 cat > "$HOME/.config/autostart/kashmoni-wave.desktop" <<EOF
 [Desktop Entry]
 Type=Application
